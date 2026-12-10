@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI, Request
 
-from workforce_api.routers import auth, people
+from workforce_api.routers import attendance_leave, auth, people, requests, work
 
 app = FastAPI(title="Workforce API", version="1.0.0", openapi_url="/api/v1/openapi.json")
 
@@ -28,6 +28,9 @@ async def health(request: Request):
 
 app.include_router(auth.router)
 app.include_router(people.router)
+app.include_router(work.router)
+app.include_router(attendance_leave.router)
+app.include_router(requests.router)
 
 try:
     import workers.asgi as asgi
