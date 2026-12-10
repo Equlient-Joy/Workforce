@@ -16,7 +16,7 @@ from workforce_api.security import (
     digest_token,
     get_current_actor,
     get_db,
-    verify_password,
+    verify_password_async,
 )
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -75,7 +75,7 @@ async def login(payload: LoginRequest, request: Request, response: Response, db:
     if acc["locked_until"] and parse_utc_iso(acc["locked_until"]) > now_utc():
         raise HTTPException(status_code=429, detail="Too many failed login attempts; try again later")
 
-    if not verify_password(payload.password, acc["password_hash"]):
+    if not await verify_password_async(payload.password, acc["password_hash"]):
         attempts = int(acc["failed_attempts"]) + 1
         locked_until = None
         if attempts >= MAX_LOGIN_FAILURES:

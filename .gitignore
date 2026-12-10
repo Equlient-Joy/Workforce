@@ -9,6 +9,7 @@ __pycache__/
 .venv/
 .pytest_cache/
 .ruff_cache/
+python_modules/
 
 # Node / Vite / Wrangler
 node_modules/

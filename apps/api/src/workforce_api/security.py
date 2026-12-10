@@ -53,6 +53,32 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return False
 
 
+async def verify_password_async(password: str, stored_hash: str) -> bool:
+    try:
+        import js
+        from pyodide.ffi import to_js
+
+        algo, iters_s, salt_b64, hash_b64 = stored_hash.split("$", 3)
+        if algo != "pbkdf2_sha256":
+            return False
+        salt = base64.b64decode(salt_b64)
+        expected = base64.b64decode(hash_b64)
+        pw_arr = js.Uint8Array.new(list(password.encode("utf-8")))
+        salt_arr = js.Uint8Array.new(list(salt))
+        key = await js.crypto.subtle.importKey(
+            "raw", pw_arr, to_js({"name": "PBKDF2"}), False, to_js(["deriveBits"])
+        )
+        bits = await js.crypto.subtle.deriveBits(
+            to_js({"name": "PBKDF2", "salt": salt_arr, "iterations": int(iters_s), "hash": "SHA-256"}),
+            key,
+            256,
+        )
+        dk = bytes(js.Uint8Array.new(bits).to_py())
+        return hmac.compare_digest(dk, expected)
+    except ImportError:
+        return verify_password(password, stored_hash)
+
+
 def digest_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
