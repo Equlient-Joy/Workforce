@@ -190,7 +190,7 @@ async def add_adjustment(
 ):
     st = await db.fetch_one(
         """
-        SELECT ps.*, pr.status AS run_status, pr.org_id
+        SELECT ps.*, pr.id AS run_id, pr.status AS run_status, pr.version AS run_version, pr.org_id
         FROM pay_statements ps
         JOIN pay_runs pr ON pr.id = ps.pay_run_id
         WHERE ps.id = ? AND pr.org_id = ?
@@ -207,26 +207,35 @@ async def add_adjustment(
     add_delta = amt if (amt > 0 and payload.kind != "bonus") else 0
     ded_delta = abs(amt) if amt < 0 else 0
     bonus_delta = amt if payload.kind == "bonus" else 0
+    old_run_ver = int(st["run_version"])
+    new_run_ver = old_run_ver + 1
+    gate_sql = "EXISTS (SELECT 1 FROM pay_runs WHERE id = ? AND org_id = ? AND status != 'finalized' AND version = ?)"
+    gate_params = (st["run_id"], actor.org_id, new_run_ver)
 
-    await db.batch([
+    res = await db.batch([
         db.prepare(
-            """
-            INSERT INTO pay_adjustment_lines (id, statement_id, kind, description, amount_paise, source_ref_type, source_ref_id, resolved)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (adj_id, statement_id, payload.kind, payload.description, amt, payload.source_ref_type, payload.source_ref_id, 1 if payload.resolved else 0),
+            "UPDATE pay_runs SET version = version + 1 WHERE id = ? AND org_id = ? AND status != 'finalized' AND version = ?",
+            (st["run_id"], actor.org_id, old_run_ver),
         ),
         db.prepare(
-            """
+            f"""
+            INSERT INTO pay_adjustment_lines (id, statement_id, kind, description, amount_paise, source_ref_type, source_ref_id, resolved)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE {gate_sql}
+            """,
+            (adj_id, statement_id, payload.kind, payload.description, amt, payload.source_ref_type, payload.source_ref_id, 1 if payload.resolved else 0, *gate_params),
+        ),
+        db.prepare(
+            f"""
             UPDATE pay_statements
             SET additions_paise = additions_paise + ?,
                 deductions_paise = deductions_paise + ?,
                 bonus_paise = bonus_paise + ?,
                 net_paise = net_paise + ?,
                 change_reason = ?
-            WHERE id = ?
+            WHERE id = ? AND {gate_sql}
             """,
-            (add_delta, ded_delta, bonus_delta, amt, payload.description, statement_id),
+            (add_delta, ded_delta, bonus_delta, amt, payload.description, statement_id, *gate_params),
         ),
         build_audit_stmt(
             db,
@@ -236,8 +245,12 @@ async def add_adjustment(
             object_id=statement_id,
             action="add_adjustment",
             changed_fields=[payload.kind, "net_paise"],
+            where_sql=gate_sql,
+            where_params=gate_params,
         ),
     ])
+    if res[0]["changes"] == 0:
+        raise HTTPException(status_code=409, detail="Pay run changed concurrently or is already finalized")
     return {"id": adj_id, "amount_paise": amt, "amount_inr": paise_to_str(amt)}
 
 
@@ -249,7 +262,7 @@ async def resolve_adjustment(
 ):
     row = await db.fetch_one(
         """
-        SELECT pal.id, pr.status AS run_status
+        SELECT pal.id, pr.id AS run_id, pr.status AS run_status, pr.version AS run_version
         FROM pay_adjustment_lines pal
         JOIN pay_statements ps ON ps.id = pal.statement_id
         JOIN pay_runs pr ON pr.id = ps.pay_run_id
@@ -261,7 +274,21 @@ async def resolve_adjustment(
         raise HTTPException(status_code=404, detail="Adjustment line not found")
     if row["run_status"] == "finalized":
         raise HTTPException(status_code=409, detail="Pay run already finalized")
-    await db.execute("UPDATE pay_adjustment_lines SET resolved = 1 WHERE id = ?", (adj_id,))
+    old_ver = int(row["run_version"])
+    new_ver = old_ver + 1
+    gate_sql = "EXISTS (SELECT 1 FROM pay_runs WHERE id = ? AND org_id = ? AND status != 'finalized' AND version = ?)"
+    res = await db.batch([
+        db.prepare(
+            "UPDATE pay_runs SET version = version + 1 WHERE id = ? AND org_id = ? AND status != 'finalized' AND version = ?",
+            (row["run_id"], actor.org_id, old_ver),
+        ),
+        db.prepare(
+            f"UPDATE pay_adjustment_lines SET resolved = 1 WHERE id = ? AND {gate_sql}",
+            (adj_id, row["run_id"], actor.org_id, new_ver),
+        ),
+    ])
+    if res[0]["changes"] == 0:
+        raise HTTPException(status_code=409, detail="Pay run changed concurrently or is already finalized")
     return {"id": adj_id, "resolved": True}
 
 
@@ -302,22 +329,40 @@ async def finalize_pay_run(
         raise HTTPException(status_code=409, detail="Resolve all pending exceptions and adjustment lines before finalizing")
 
     now_iso = now_utc_iso()
+    old_ver = int(run["version"])
+    new_ver = old_ver + 1
+    month_like = f"{run['period_month']}-%"
+    gate_sql = "EXISTS (SELECT 1 FROM pay_runs WHERE id = ? AND org_id = ? AND status = 'finalized' AND version = ? AND finalized_at = ?)"
+    gate_params = (run_id, actor.org_id, new_ver, now_iso)
+
     res = await db.batch([
         db.prepare(
             """
             UPDATE pay_runs
             SET status = 'finalized', finalized_by_account_id = ?, finalized_at = ?, version = version + 1
             WHERE id = ? AND org_id = ? AND status != 'finalized' AND version = ?
+              AND prepared_by_account_id != ?
+              AND NOT EXISTS (
+                SELECT 1 FROM pay_adjustment_lines pal
+                JOIN pay_statements ps ON ps.id = pal.statement_id
+                WHERE ps.pay_run_id = ? AND pal.resolved = 0
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM attendance_corrections ac
+                JOIN requests r ON r.id = ac.request_id
+                JOIN attendance_days ad ON ad.id = ac.attendance_day_id
+                WHERE r.org_id = ? AND r.status = 'pending' AND ad.local_date LIKE ?
+              )
             """,
-            (actor.account_id, now_iso, run_id, actor.org_id, run["version"]),
+            (actor.account_id, now_iso, run_id, actor.org_id, old_ver, actor.account_id, run_id, actor.org_id, month_like),
         ),
         db.prepare(
-            """
+            f"""
             UPDATE pay_statements
             SET approver_name = ?, approved_at = ?
-            WHERE pay_run_id = ? AND EXISTS (SELECT 1 FROM pay_runs WHERE id = ? AND status = 'finalized' AND finalized_at = ?)
+            WHERE pay_run_id = ? AND {gate_sql}
             """,
-            (actor.full_name, now_iso, run_id, run_id, now_iso),
+            (actor.full_name, now_iso, run_id, *gate_params),
         ),
         build_audit_stmt(
             db,
@@ -327,10 +372,12 @@ async def finalize_pay_run(
             object_id=run_id,
             action="finalize",
             changed_fields=["status", "finalized_by_account_id"],
+            where_sql=gate_sql,
+            where_params=gate_params,
         ),
     ])
     if res[0]["changes"] == 0:
-        raise HTTPException(status_code=409, detail="Pay run finalized concurrently")
+        raise HTTPException(status_code=409, detail="Pay run changed concurrently or has unresolved exceptions")
     return {"id": run_id, "status": "finalized", "finalized_by": actor.full_name, "finalized_at": now_iso}
 
 

@@ -65,11 +65,19 @@ uv run pytest -v
    npx wrangler pages deploy dist --project-name=workforce-web
    ```
 
-## Reset & Reseed Remote Demo Database
+## Reset & Reseed Demo Database
+Use a dedicated, isolated demo D1 database (`workforce-db`) so resets never affect another environment.
+`apps/api/scripts/reset_schema.sql` drops all domain tables and `d1_migrations` so migrations `0001_initial.sql` and `0002_seed.sql` replay cleanly from scratch:
+
 ```bash
 cd apps/api
-uv run pywrangler d1 execute workforce-db --remote --command "PRAGMA foreign_keys=OFF; DROP TABLE IF EXISTS d1_migrations;"
-# Or drop all domain tables and re-run migrations + seed_r2.py --remote
+# Local reset:
+uv run pywrangler d1 execute workforce-db --local --file=scripts/reset_schema.sql
+uv run pywrangler d1 migrations apply workforce-db --local
+uv run python scripts/seed_r2.py --local
+
+# Remote reset (isolated demo DB):
+uv run pywrangler d1 execute workforce-db --remote --file=scripts/reset_schema.sql
 uv run pywrangler d1 migrations apply workforce-db --remote
 uv run python scripts/seed_r2.py --remote
 ```

@@ -22,7 +22,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
 
   const { data: notifData } = useQuery({
-    queryKey: ["notifications"],
+    queryKey: ["notifications", user?.account_id],
     queryFn: () => apiFetch<{ items: NotificationRow[]; unread_count: number }>("/api/v1/notifications"),
     enabled: Boolean(user),
   });

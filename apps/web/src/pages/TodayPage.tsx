@@ -15,30 +15,33 @@ export default function TodayPage() {
   const [msg, setMsg] = useState("");
 
   const { data: att } = useQuery({
-    queryKey: ["attendance-today"],
+    queryKey: ["attendance-today", user?.account_id],
     queryFn: () => apiFetch<{ items: any[]; missing_dates: string[]; today_ist: string }>("/api/v1/attendance/days"),
+    enabled: Boolean(user),
   });
 
   const { data: tasks } = useQuery({
-    queryKey: ["my-tasks", user?.employee_id],
+    queryKey: ["my-tasks", user?.account_id, user?.employee_id],
     queryFn: () => apiFetch<{ items: any[] }>(`/api/v1/work/tasks?owner_id=${user?.employee_id}`),
     enabled: Boolean(user),
   });
 
   const { data: inbox } = useQuery({
-    queryKey: ["requests-inbox"],
+    queryKey: ["requests-inbox", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/requests"),
+    enabled: Boolean(user),
   });
 
   const { data: gaps } = useQuery({
-    queryKey: ["report-coverage-gaps"],
+    queryKey: ["report-coverage-gaps", user?.account_id],
     queryFn: () => apiFetch<{ rows: any[]; summary: { gap_days: number }; period: string }>("/api/v1/reports/coverage-gaps"),
-    enabled: hasRole("manager", "hr", "org_admin"),
+    enabled: Boolean(user) && hasRole("manager", "hr", "org_admin"),
   });
 
   const { data: balances } = useQuery({
-    queryKey: ["leave-balances"],
+    queryKey: ["leave-balances", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/leave/balances"),
+    enabled: Boolean(user),
   });
 
   const clockIn = useMutation({

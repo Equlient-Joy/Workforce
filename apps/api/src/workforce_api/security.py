@@ -91,7 +91,8 @@ def get_db(request: Request) -> D1Client:
 
 
 def _check_origin(request: Request) -> None:
-    expected_host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    fwd_host = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+    expected_host = fwd_host or request.headers.get("host") or request.url.netloc
     origin = request.headers.get("origin")
     if origin:
         parsed = urlparse(origin)

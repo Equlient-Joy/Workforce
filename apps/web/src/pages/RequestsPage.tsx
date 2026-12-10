@@ -1,4 +1,5 @@
-import { useState, type ChangeEvent } from "react";
+import { useEffect, useState, type ChangeEvent } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -7,15 +8,20 @@ import { Badge, Button, Card, Input, Select, statusTone } from "@/components/ui"
 export default function RequestsPage() {
   const { user, hasRole } = useAuth();
   const qc = useQueryClient();
+  const [searchParams] = useSearchParams();
   const [tab, setTab] = useState<"inbox" | "tickets" | "expenses" | "loans">("inbox");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [decisionComment, setDecisionComment] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
-  // Ticket form
+  // Ticket form & selection
   const [tktCategory, setTktCategory] = useState("it");
   const [tktSubject, setTktSubject] = useState("");
   const [tktDesc, setTktDesc] = useState("");
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  const [tktComment, setTktComment] = useState("");
+  const [tktAssigneeDraft, setTktAssigneeDraft] = useState("");
+  const [tktResolutionDraft, setTktResolutionDraft] = useState("");
 
   // Expense form
   const [expAmt, setExpAmt] = useState("1200.00");
@@ -28,26 +34,61 @@ export default function RequestsPage() {
   const [loanAssetId, setLoanAssetId] = useState("asset_monitor_02");
   const [loanDue, setLoanDue] = useState("2026-12-30");
 
+  useEffect(() => {
+    const pTab = searchParams.get("tab");
+    if (pTab === "inbox" || pTab === "tickets" || pTab === "expenses" || pTab === "loans") {
+      setTab(pTab);
+    }
+    const pId = searchParams.get("id");
+    if (pId) {
+      setTab("inbox");
+      setSelectedId(pId);
+    }
+  }, [searchParams]);
+
   const { data: inbox } = useQuery({
-    queryKey: ["requests-inbox"],
+    queryKey: ["requests-inbox", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/requests"),
+    enabled: Boolean(user),
   });
 
   const { data: detail } = useQuery({
-    queryKey: ["request-detail", selectedId],
+    queryKey: ["request-detail", user?.account_id, selectedId],
     queryFn: () => apiFetch<any>(`/api/v1/requests/${selectedId}`),
-    enabled: Boolean(selectedId),
+    enabled: Boolean(user) && Boolean(selectedId),
   });
 
   const { data: leaveImpact } = useQuery({
-    queryKey: ["leave-impact", selectedId],
+    queryKey: ["leave-impact", user?.account_id, selectedId],
     queryFn: () => apiFetch<any>(`/api/v1/leave/requests/${selectedId}/impact`),
-    enabled: Boolean(selectedId && detail?.kind === "leave"),
+    enabled: Boolean(user) && Boolean(selectedId && detail?.kind === "leave"),
   });
 
-  const { data: tickets } = useQuery({ queryKey: ["tickets"], queryFn: () => apiFetch<{ items: any[] }>("/api/v1/tickets") });
-  const { data: expenses } = useQuery({ queryKey: ["expenses"], queryFn: () => apiFetch<{ items: any[] }>("/api/v1/expenses") });
-  const { data: assets } = useQuery({ queryKey: ["assets"], queryFn: () => apiFetch<{ items: any[] }>("/api/v1/assets") });
+  const { data: tickets } = useQuery({
+    queryKey: ["tickets", user?.account_id],
+    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/tickets"),
+    enabled: Boolean(user),
+  });
+  const { data: ticketComments } = useQuery({
+    queryKey: ["ticket-comments", user?.account_id, selectedTicketId],
+    queryFn: () => apiFetch<{ items: any[] }>(`/api/v1/tickets/${selectedTicketId}/comments`),
+    enabled: Boolean(user) && Boolean(selectedTicketId),
+  });
+  const { data: emps } = useQuery({
+    queryKey: ["employees-list", user?.account_id],
+    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/people/employees?page_size=100"),
+    enabled: Boolean(user) && hasRole("office_services", "hr", "org_admin"),
+  });
+  const { data: expenses } = useQuery({
+    queryKey: ["expenses", user?.account_id],
+    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/expenses"),
+    enabled: Boolean(user),
+  });
+  const { data: assets } = useQuery({
+    queryKey: ["assets", user?.account_id],
+    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/assets"),
+    enabled: Boolean(user),
+  });
 
   const decide = useMutation({
     mutationFn: (arg: { id: string; action: "approve" | "reject"; version: number }) =>
@@ -87,12 +128,28 @@ export default function RequestsPage() {
   });
 
   const resolveTicket = useMutation({
-    mutationFn: (id: string) =>
-      apiFetch(`/api/v1/tickets/${id}`, {
+    mutationFn: (arg: { id: string; status?: string; assignee_employee_id?: string | null; resolution?: string }) =>
+      apiFetch(`/api/v1/tickets/${arg.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ status: "resolved", resolution: "Resolved by office services", assignee_employee_id: user?.employee_id }),
+        body: JSON.stringify({
+          status: arg.status,
+          resolution: arg.resolution,
+          assignee_employee_id: arg.assignee_employee_id,
+        }),
       }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["tickets"] }),
+  });
+
+  const addTicketComment = useMutation({
+    mutationFn: (id: string) =>
+      apiFetch(`/api/v1/tickets/${id}/comments`, {
+        method: "POST",
+        body: JSON.stringify({ body: tktComment }),
+      }),
+    onSuccess: () => {
+      setTktComment("");
+      void qc.invalidateQueries({ queryKey: ["ticket-comments"] });
+    },
   });
 
   const uploadReceipt = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -234,7 +291,19 @@ export default function RequestsPage() {
                       </div>
                     )}
                     {leaveImpact.at_risk_tasks.length > 0 && (
-                      <div>At-risk tasks: {leaveImpact.at_risk_tasks.map((t: any) => `${t.title} (${t.due_date})`).join("; ")}</div>
+                      <div className="space-y-1">
+                        <div>At-risk tasks:</div>
+                        <ul className="list-disc pl-4 space-y-0.5">
+                          {leaveImpact.at_risk_tasks.map((t: any) => (
+                            <li key={t.id}>
+                              <Link to={`/work?task=${t.id}`} className="font-medium text-indigo-700 hover:underline">
+                                {t.title}
+                              </Link>{" "}
+                              <span className="text-slate-600">(due {t.due_date})</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     )}
                   </div>
                 )}
@@ -304,26 +373,118 @@ export default function RequestsPage() {
               Submit ticket
             </Button>
           </Card>
-          <Card className="md:col-span-2 space-y-2">
+          <Card className="md:col-span-2 space-y-3">
             <h2 className="text-sm font-semibold text-slate-900">Tickets</h2>
-            {(tickets?.items || []).map((t) => (
-              <div key={t.request_id} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 py-2 text-xs">
-                <div>
-                  <div className="font-medium text-slate-900">
-                    [{t.category.toUpperCase()}] {t.subject}
+            {(tickets?.items || []).map((t) => {
+              const isSelected = selectedTicketId === t.request_id;
+              return (
+                <div key={t.request_id} className="border-b border-slate-100 py-2.5 text-xs space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <button
+                        onClick={() => {
+                          setSelectedTicketId(isSelected ? null : t.request_id);
+                          setTktAssigneeDraft(t.assignee_employee_id || user?.employee_id || "");
+                          setTktResolutionDraft(t.resolution || "");
+                        }}
+                        className="font-medium text-indigo-700 hover:underline text-left cursor-pointer"
+                      >
+                        [{t.category.toUpperCase()}] {t.subject}
+                      </button>
+                      <div className="text-slate-500">
+                        Requester: {t.requester_name} · Assignee: {t.assignee_name || "Unassigned"}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge tone={statusTone(t.status)}>{t.status}</Badge>
+                      {hasRole("office_services", "hr", "org_admin") && t.status !== "resolved" && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            resolveTicket.mutate({
+                              id: t.request_id,
+                              status: "resolved",
+                              assignee_employee_id: t.assignee_employee_id || user?.employee_id,
+                              resolution: t.resolution || "Resolved by office services",
+                            })
+                          }
+                        >
+                          Resolve
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-slate-500">Requester: {t.requester_name}</div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Badge tone={statusTone(t.status)}>{t.status}</Badge>
-                  {hasRole("office_services", "hr") && t.status !== "resolved" && (
-                    <Button size="sm" variant="outline" onClick={() => resolveTicket.mutate(t.request_id)}>
-                      Resolve
-                    </Button>
+                  {isSelected && (
+                    <div className="rounded-md bg-slate-50 p-3 space-y-2">
+                      <div className="text-slate-700">{t.description || "No details."}</div>
+                      {t.resolution && <div className="text-emerald-700 font-medium">Resolution: {t.resolution}</div>}
+                      {hasRole("office_services", "hr", "org_admin") && (
+                        <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-2">
+                          <Select
+                            aria-label="Ticket assignee"
+                            value={tktAssigneeDraft}
+                            onChange={(e) => setTktAssigneeDraft(e.target.value)}
+                            className="w-40 text-xs py-1"
+                          >
+                            <option value="">Select assignee...</option>
+                            {(emps?.items || []).map((e) => (
+                              <option key={e.id} value={e.id}>
+                                {e.full_name}
+                              </option>
+                            ))}
+                          </Select>
+                          <Input
+                            aria-label="Resolution note"
+                            placeholder="Resolution note..."
+                            value={tktResolutionDraft}
+                            onChange={(e) => setTktResolutionDraft(e.target.value)}
+                            className="flex-1 min-w-36 text-xs py-1"
+                          />
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              resolveTicket.mutate({
+                                id: t.request_id,
+                                assignee_employee_id: tktAssigneeDraft || undefined,
+                                resolution: tktResolutionDraft || undefined,
+                              })
+                            }
+                          >
+                            Assign / Save
+                          </Button>
+                        </div>
+                      )}
+                      <div className="space-y-1 border-t border-slate-200 pt-2">
+                        <div className="font-semibold text-slate-700">Comments</div>
+                        {(ticketComments?.items || []).map((c: any) => (
+                          <div key={c.id} className="text-slate-700">
+                            <span className="font-medium">{c.author_name}:</span> {c.body}
+                          </div>
+                        ))}
+                        <div className="flex gap-2 pt-1">
+                          <Input
+                            aria-label="Ticket comment"
+                            placeholder="Add ticket comment..."
+                            value={tktComment}
+                            onChange={(e) => setTktComment(e.target.value)}
+                            className="text-xs py-1"
+                          />
+                          <Button
+                            size="sm"
+                            onClick={() => addTicketComment.mutate(t.request_id)}
+                            disabled={!tktComment.trim() || addTicketComment.isPending}
+                          >
+                            Comment
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
                   )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </Card>
         </div>
       )}

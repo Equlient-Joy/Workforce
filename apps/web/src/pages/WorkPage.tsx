@@ -1,72 +1,199 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { Badge, Button, Card, Input, Select, statusTone } from "@/components/ui";
 
 export default function WorkPage() {
   const { user, hasRole } = useAuth();
   const qc = useQueryClient();
+  const [searchParams] = useSearchParams();
+  const canManage = hasRole("manager", "hr", "org_admin");
+
   const [tab, setTab] = useState<"tasks" | "schedule" | "recurring">("tasks");
   const [viewMode, setViewMode] = useState<"list" | "board">("list");
   const [ownerFilter, setOwnerFilter] = useState("");
   const [overdueOnly, setOverdueOnly] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+
+  // Task creation fields
   const [newTitle, setNewTitle] = useState("");
   const [newDue, setNewDue] = useState("2026-12-19");
+  const [newProjectId, setNewProjectId] = useState("");
+  const [newPriority, setNewPriority] = useState("medium");
+  const [newOwnerId, setNewOwnerId] = useState("");
+
   const [commentBody, setCommentBody] = useState("");
   const [swapProposerId, setSwapProposerId] = useState("");
   const [swapTargetId, setSwapTargetId] = useState("");
+
+  // Shift edit state
+  const [editingShiftId, setEditingShiftId] = useState<string | null>(null);
+  const [shiftDate, setShiftDate] = useState("");
+  const [shiftStart, setShiftStart] = useState("09:30");
+  const [shiftEnd, setShiftEnd] = useState("18:30");
+  const [shiftMode, setShiftMode] = useState("office");
+
+  // Recurring creation fields
+  const [recTitle, setRecTitle] = useState("");
+  const [recProjectId, setRecProjectId] = useState("");
+  const [recPriority, setRecPriority] = useState("medium");
+  const [recAssigneeId, setRecAssigneeId] = useState("");
+  const [recCadence, setRecCadence] = useState("weekly");
+  const [recWeekdays, setRecWeekdays] = useState("1");
+  const [recDayOfMonth, setRecDayOfMonth] = useState("1");
+
   const [notice, setNotice] = useState("");
 
+  useEffect(() => {
+    const paramTab = searchParams.get("tab");
+    if (paramTab === "schedule" || paramTab === "recurring" || paramTab === "tasks") {
+      setTab(paramTab);
+    }
+    const paramTask = searchParams.get("task");
+    if (paramTask) {
+      setTab("tasks");
+      setSelectedTaskId(paramTask);
+    }
+  }, [searchParams]);
+
   const { data: tasksData } = useQuery({
-    queryKey: ["work-tasks", ownerFilter, overdueOnly],
+    queryKey: ["work-tasks", user?.account_id, ownerFilter, overdueOnly],
     queryFn: () => {
       const p = new URLSearchParams();
       if (ownerFilter) p.set("owner_id", ownerFilter);
       if (overdueOnly) p.set("overdue", "true");
       return apiFetch<{ items: any[] }>(`/api/v1/work/tasks?${p.toString()}`);
     },
+    enabled: Boolean(user),
   });
 
   const { data: emps } = useQuery({
-    queryKey: ["employees-list"],
+    queryKey: ["employees-list", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/people/employees?page_size=100"),
+    enabled: Boolean(user),
   });
 
+  const { data: projectsData } = useQuery({
+    queryKey: ["projects-list", user?.account_id],
+    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/work/projects"),
+    enabled: Boolean(user),
+  });
+
+  useEffect(() => {
+    const projects = projectsData?.items || [];
+    if (projects.length > 0) {
+      if (!newProjectId) setNewProjectId(projects[0].id);
+      if (!recProjectId) setRecProjectId(projects[0].id);
+    }
+  }, [projectsData, newProjectId, recProjectId]);
+
+  useEffect(() => {
+    if (user?.employee_id && !newOwnerId) {
+      setNewOwnerId(user.employee_id);
+    }
+  }, [user?.employee_id, newOwnerId]);
+
   const { data: taskDetail } = useQuery({
-    queryKey: ["task-detail", selectedTaskId],
+    queryKey: ["task-detail", user?.account_id, selectedTaskId],
     queryFn: () => apiFetch<any>(`/api/v1/work/tasks/${selectedTaskId}`),
-    enabled: Boolean(selectedTaskId),
+    enabled: Boolean(user) && Boolean(selectedTaskId),
   });
 
   const { data: shiftsData } = useQuery({
-    queryKey: ["shifts"],
+    queryKey: ["shifts", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/work/shifts"),
+    enabled: Boolean(user),
   });
 
   const { data: recData } = useQuery({
-    queryKey: ["recurring-templates"],
+    queryKey: ["recurring-templates", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/work/recurring-templates"),
+    enabled: Boolean(user),
   });
 
   const createTask = useMutation({
-    mutationFn: () =>
-      apiFetch("/api/v1/work/tasks", {
+    mutationFn: () => {
+      const proj = (projectsData?.items || []).find((p) => p.id === newProjectId);
+      return apiFetch("/api/v1/work/tasks", {
         method: "POST",
         body: JSON.stringify({
-          project_id: "proj_platform",
-          team_id: user?.team_id || "team_eng",
+          project_id: newProjectId || "proj_platform",
+          team_id: proj?.team_id || user?.team_id || "team_eng",
           title: newTitle,
-          owner_id: user?.employee_id,
-          priority: "medium",
+          owner_id: newOwnerId || null,
+          priority: newPriority,
           due_date: newDue,
+        }),
+      });
+    },
+    onSuccess: () => {
+      setNewTitle("");
+      setNotice("Task created.");
+      void qc.invalidateQueries({ queryKey: ["work-tasks"] });
+    },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
+  });
+
+  const updateShift = useMutation({
+    mutationFn: (id: string) =>
+      apiFetch(`/api/v1/work/shifts/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          local_date: shiftDate,
+          start_time: shiftStart,
+          end_time: shiftEnd,
+          work_mode: shiftMode,
         }),
       }),
     onSuccess: () => {
-      setNewTitle("");
-      void qc.invalidateQueries({ queryKey: ["work-tasks"] });
+      setEditingShiftId(null);
+      setNotice("Shift updated.");
+      void qc.invalidateQueries({ queryKey: ["shifts"] });
     },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
+  });
+
+  const createRecurring = useMutation({
+    mutationFn: () => {
+      const proj = (projectsData?.items || []).find((p) => p.id === recProjectId);
+      const parsedWeekdays =
+        recCadence === "weekly"
+          ? recWeekdays
+              .split(",")
+              .map((s) => Number(s.trim()))
+              .filter((n) => !Number.isNaN(n) && n >= 0 && n <= 6)
+          : null;
+      return apiFetch("/api/v1/work/recurring-templates", {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: recProjectId || "proj_platform",
+          team_id: proj?.team_id || user?.team_id || "team_eng",
+          title: recTitle,
+          priority: recPriority,
+          assignee_id: recAssigneeId || null,
+          cadence: recCadence,
+          weekdays: parsedWeekdays,
+          day_of_month: recCadence === "monthly" ? Number(recDayOfMonth) || 1 : null,
+        }),
+      });
+    },
+    onSuccess: () => {
+      setRecTitle("");
+      setNotice("Recurring template created.");
+      void qc.invalidateQueries({ queryKey: ["recurring-templates"] });
+    },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
+  });
+
+  const toggleRecurring = useMutation({
+    mutationFn: (arg: { id: string; active: boolean }) =>
+      apiFetch(`/api/v1/work/recurring-templates/${arg.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ active: arg.active }),
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["recurring-templates"] }),
   });
 
   const updateTask = useMutation({
@@ -163,7 +290,28 @@ export default function WorkPage() {
               onChange={(e) => setNewTitle(e.target.value)}
               className="flex-1 min-w-48"
             />
-            <Input type="date" value={newDue} onChange={(e) => setNewDue(e.target.value)} className="w-40" />
+            <Select aria-label="Task project" value={newProjectId} onChange={(e) => setNewProjectId(e.target.value)} className="w-40">
+              {(projectsData?.items || []).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </Select>
+            <Select aria-label="Task priority" value={newPriority} onChange={(e) => setNewPriority(e.target.value)} className="w-28">
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="urgent">urgent</option>
+            </Select>
+            <Select aria-label="Task assignee" value={newOwnerId} onChange={(e) => setNewOwnerId(e.target.value)} className="w-40">
+              <option value="">Unassigned</option>
+              {(emps?.items || []).map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.full_name}
+                </option>
+              ))}
+            </Select>
+            <Input aria-label="Task due date" type="date" value={newDue} onChange={(e) => setNewDue(e.target.value)} className="w-40" />
             <Button size="sm" onClick={() => createTask.mutate()} disabled={!newTitle.trim() || createTask.isPending}>
               Add task
             </Button>
@@ -335,19 +483,71 @@ export default function WorkPage() {
                   <th className="py-2 pr-4">Employee</th>
                   <th className="py-2 pr-4">Team</th>
                   <th className="py-2 pr-4">Hours</th>
-                  <th className="py-2">Mode</th>
+                  <th className="py-2 pr-4">Mode</th>
+                  {canManage && <th className="py-2">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {(shiftsData?.items || []).map((s) => (
                   <tr key={s.id}>
-                    <td className="py-2 pr-4 text-xs font-medium">{s.local_date}</td>
+                    <td className="py-2 pr-4 text-xs font-medium">
+                      {editingShiftId === s.id ? (
+                        <Input aria-label="Shift date" type="date" value={shiftDate} onChange={(e) => setShiftDate(e.target.value)} className="w-36 text-xs py-1" />
+                      ) : (
+                        s.local_date
+                      )}
+                    </td>
                     <td className="py-2 pr-4 text-xs">{s.employee_name}</td>
                     <td className="py-2 pr-4 text-xs text-slate-600">{s.team_name}</td>
-                    <td className="py-2 pr-4 text-xs">{s.start_time}–{s.end_time}</td>
-                    <td className="py-2">
-                      <Badge tone={s.work_mode === "office" ? "indigo" : "slate"}>{s.work_mode}</Badge>
+                    <td className="py-2 pr-4 text-xs">
+                      {editingShiftId === s.id ? (
+                        <div className="flex items-center gap-1">
+                          <Input aria-label="Shift start" value={shiftStart} onChange={(e) => setShiftStart(e.target.value)} className="w-16 text-xs py-1" />
+                          <span>–</span>
+                          <Input aria-label="Shift end" value={shiftEnd} onChange={(e) => setShiftEnd(e.target.value)} className="w-16 text-xs py-1" />
+                        </div>
+                      ) : (
+                        `${s.start_time}–${s.end_time}`
+                      )}
                     </td>
+                    <td className="py-2 pr-4">
+                      {editingShiftId === s.id ? (
+                        <Select aria-label="Shift work mode" value={shiftMode} onChange={(e) => setShiftMode(e.target.value)} className="w-24 text-xs py-1">
+                          <option value="office">office</option>
+                          <option value="remote">remote</option>
+                        </Select>
+                      ) : (
+                        <Badge tone={s.work_mode === "office" ? "indigo" : "slate"}>{s.work_mode}</Badge>
+                      )}
+                    </td>
+                    {canManage && (
+                      <td className="py-2 text-xs">
+                        {editingShiftId === s.id ? (
+                          <div className="flex gap-1">
+                            <Button size="sm" onClick={() => updateShift.mutate(s.id)} disabled={updateShift.isPending}>
+                              Save
+                            </Button>
+                            <Button size="sm" variant="ghost" onClick={() => setEditingShiftId(null)}>
+                              Cancel
+                            </Button>
+                          </div>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setEditingShiftId(s.id);
+                              setShiftDate(s.local_date);
+                              setShiftStart(s.start_time);
+                              setShiftEnd(s.end_time);
+                              setShiftMode(s.work_mode);
+                            }}
+                          >
+                            Edit shift
+                          </Button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -357,22 +557,97 @@ export default function WorkPage() {
       )}
 
       {tab === "recurring" && (
-        <Card className="space-y-3">
-          <h2 className="text-sm font-semibold text-slate-900">Recurring Work Templates</h2>
-          <div className="divide-y divide-slate-100 text-sm">
-            {(recData?.items || []).map((r) => (
-              <div key={r.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="font-medium text-slate-900">{r.title}</div>
-                  <div className="text-xs text-slate-500">
-                    {r.cadence} · Assignee: {r.assignee_name || "Unassigned"} · Project: {r.project_name}
+        <div className="space-y-4">
+          {canManage && (
+            <Card className="space-y-3">
+              <h2 className="text-sm font-semibold text-slate-900">Create Recurring Work Template</h2>
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
+                <Input
+                  aria-label="Template title"
+                  placeholder="Template title..."
+                  value={recTitle}
+                  onChange={(e) => setRecTitle(e.target.value)}
+                  className="lg:col-span-2"
+                />
+                <Select aria-label="Template project" value={recProjectId} onChange={(e) => setRecProjectId(e.target.value)}>
+                  {(projectsData?.items || []).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </Select>
+                <Select aria-label="Template assignee" value={recAssigneeId} onChange={(e) => setRecAssigneeId(e.target.value)}>
+                  <option value="">Unassigned</option>
+                  {(emps?.items || []).map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.full_name}
+                    </option>
+                  ))}
+                </Select>
+                <Select aria-label="Template cadence" value={recCadence} onChange={(e) => setRecCadence(e.target.value)}>
+                  <option value="weekly">weekly</option>
+                  <option value="monthly">monthly</option>
+                </Select>
+                {recCadence === "weekly" ? (
+                  <Input
+                    aria-label="Weekdays (0=Mon..6=Sun)"
+                    placeholder="Weekdays e.g. 1,3"
+                    value={recWeekdays}
+                    onChange={(e) => setRecWeekdays(e.target.value)}
+                  />
+                ) : (
+                  <Input
+                    aria-label="Day of month"
+                    type="number"
+                    min={1}
+                    max={28}
+                    value={recDayOfMonth}
+                    onChange={(e) => setRecDayOfMonth(e.target.value)}
+                  />
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Select aria-label="Template priority" value={recPriority} onChange={(e) => setRecPriority(e.target.value)} className="w-32">
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                  <option value="urgent">urgent</option>
+                </Select>
+                <Button size="sm" onClick={() => createRecurring.mutate()} disabled={!recTitle.trim() || createRecurring.isPending}>
+                  Create template
+                </Button>
+              </div>
+            </Card>
+          )}
+
+          <Card className="space-y-3">
+            <h2 className="text-sm font-semibold text-slate-900">Recurring Work Templates</h2>
+            <div className="divide-y divide-slate-100 text-sm">
+              {(recData?.items || []).map((r) => (
+                <div key={r.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-medium text-slate-900">{r.title}</div>
+                    <div className="text-xs text-slate-500">
+                      {r.cadence} · Priority: {r.priority} · Assignee: {r.assignee_name || "Unassigned"} · Project: {r.project_name}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge tone={r.active ? "green" : "slate"}>{r.active ? "Active" : "Paused"}</Badge>
+                    {canManage && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => toggleRecurring.mutate({ id: r.id, active: !r.active })}
+                      >
+                        {r.active ? "Pause" : "Resume"}
+                      </Button>
+                    )}
                   </div>
                 </div>
-                <Badge tone={r.active ? "green" : "slate"}>{r.active ? "Active" : "Paused"}</Badge>
-              </div>
-            ))}
-          </div>
-        </Card>
+              ))}
+            </div>
+          </Card>
+        </div>
       )}
     </div>
   );

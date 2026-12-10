@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { apiFetch, setCsrfToken } from "./api";
 
 export interface UserSession {
@@ -31,13 +32,20 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const qc = useQueryClient();
   const [user, setUser] = useState<UserSession | null>(null);
+  const prevAccountIdRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [health, setHealth] = useState<HealthInfo>({
     environment: "local",
     integration_mode: "preview",
     timezone: "Asia/Kolkata",
   });
+
+  const resetSessionQueries = async () => {
+    await qc.cancelQueries();
+    qc.clear();
+  };
 
   const refresh = async () => {
     try {
@@ -46,6 +54,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         apiFetch<UserSession>("/api/v1/auth/me").catch(() => null),
       ]);
       setHealth(h);
+      const nextId = me?.account_id ?? null;
+      if (prevAccountIdRef.current !== null && prevAccountIdRef.current !== nextId) {
+        await resetSessionQueries();
+      }
+      prevAccountIdRef.current = nextId;
       if (me) {
         setCsrfToken(me.csrf_token);
         setUser(me);
@@ -63,10 +76,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = async (email: string, password: string) => {
+    await resetSessionQueries();
     const res = await apiFetch<UserSession>("/api/v1/auth/login", {
       method: "POST",
       body: JSON.stringify({ email, password }),
     });
+    prevAccountIdRef.current = res.account_id;
     setCsrfToken(res.csrf_token);
     setUser(res);
   };
@@ -75,6 +90,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await apiFetch("/api/v1/auth/logout", { method: "POST" });
     } finally {
+      prevAccountIdRef.current = null;
+      await resetSessionQueries();
       setCsrfToken("");
       setUser(null);
     }

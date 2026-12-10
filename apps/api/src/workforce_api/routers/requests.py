@@ -496,7 +496,7 @@ async def decide_request(
         # Add/update bonus line in open draft pay run for that period_month
         draft_st = await db.fetch_one(
             """
-            SELECT ps.id AS statement_id
+            SELECT ps.id AS statement_id, pr.id AS run_id
             FROM pay_statements ps
             JOIN pay_runs pr ON pr.id = ps.pay_run_id
             WHERE pr.org_id = ? AND pr.period_month = ? AND pr.status != 'finalized' AND ps.employee_id = ?
@@ -505,24 +505,34 @@ async def decide_request(
         )
         if draft_st:
             adj_id = new_id("adj")
+            bonus_gate = (
+                "EXISTS (SELECT 1 FROM requests WHERE id = ? AND version = ? AND decided_at = ? AND status = 'approved')"
+                " AND EXISTS (SELECT 1 FROM pay_runs WHERE id = ? AND status != 'finalized')"
+            )
             stmts.append(
                 db.prepare(
-                    """
+                    f"""
                     INSERT INTO pay_adjustment_lines (id, statement_id, kind, description, amount_paise, source_ref_type, source_ref_id, resolved)
                     SELECT ?, ?, 'bonus', 'Approved cycle performance bonus', ?, 'bonus_proposal', ?, 1
-                    WHERE EXISTS (SELECT 1 FROM requests WHERE id = ? AND version = ? AND decided_at = ? AND status = 'approved')
+                    WHERE {bonus_gate}
                     """,
-                    (adj_id, draft_st["statement_id"], bp["proposed_paise"], request_id, request_id, new_ver, now_iso),
+                    (adj_id, draft_st["statement_id"], bp["proposed_paise"], request_id, request_id, new_ver, now_iso, draft_st["run_id"]),
                 )
             )
             stmts.append(
                 db.prepare(
-                    """
+                    f"""
                     UPDATE pay_statements
                     SET bonus_paise = bonus_paise + ?, net_paise = net_paise + ?
-                    WHERE id = ? AND EXISTS (SELECT 1 FROM requests WHERE id = ? AND version = ? AND decided_at = ? AND status = 'approved')
+                    WHERE id = ? AND {bonus_gate}
                     """,
-                    (bp["proposed_paise"], bp["proposed_paise"], draft_st["statement_id"], request_id, new_ver, now_iso),
+                    (bp["proposed_paise"], bp["proposed_paise"], draft_st["statement_id"], request_id, new_ver, now_iso, draft_st["run_id"]),
+                )
+            )
+            stmts.append(
+                db.prepare(
+                    "UPDATE pay_runs SET version = version + 1 WHERE id = ? AND status != 'finalized' AND EXISTS (SELECT 1 FROM requests WHERE id = ? AND version = ? AND decided_at = ? AND status = 'approved')",
+                    (draft_st["run_id"], request_id, new_ver, now_iso),
                 )
             )
     elif req["kind"] == "equipment_loan":

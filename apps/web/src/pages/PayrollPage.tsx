@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -8,39 +9,65 @@ export default function PayrollPage() {
   const { user, hasRole } = useAuth();
   const qc = useQueryClient();
   const isFinance = hasRole("finance");
-  const [selectedRunId, setSelectedRunId] = useState("run_2026_12");
+  const [selectedRunId, setSelectedRunId] = useState("");
+  const [prepareMonth, setPrepareMonth] = useState("2027-01");
   const [selectedStatementId, setSelectedStatementId] = useState<string | null>(null);
   const [overrideInr, setOverrideInr] = useState("");
   const [overrideReason, setOverrideReason] = useState("");
   const [notice, setNotice] = useState("");
 
   const { data: runs } = useQuery({
-    queryKey: ["pay-runs"],
+    queryKey: ["pay-runs", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/payroll/runs"),
-    enabled: isFinance,
+    enabled: Boolean(user) && isFinance,
   });
 
+  useEffect(() => {
+    const items = runs?.items || [];
+    if (!items.length) return;
+    if (!selectedRunId || !items.some((r) => r.id === selectedRunId)) {
+      const preferred = items.find((r) => r.status !== "finalized") || items[0];
+      setSelectedRunId(preferred.id);
+    }
+  }, [runs, selectedRunId]);
+
   const { data: runDetail } = useQuery({
-    queryKey: ["pay-run-detail", selectedRunId],
+    queryKey: ["pay-run-detail", user?.account_id, selectedRunId],
     queryFn: () => apiFetch<any>(`/api/v1/payroll/runs/${selectedRunId}`),
-    enabled: isFinance && Boolean(selectedRunId),
+    enabled: Boolean(user) && isFinance && Boolean(selectedRunId),
   });
 
   const { data: bonusProposals } = useQuery({
-    queryKey: ["bonus-proposals"],
+    queryKey: ["bonus-proposals", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/bonuses/proposals"),
-    enabled: isFinance,
+    enabled: Boolean(user) && isFinance,
   });
 
   const { data: myStatements } = useQuery({
-    queryKey: ["my-statements"],
+    queryKey: ["my-statements", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/payroll/my-statements"),
+    enabled: Boolean(user),
   });
 
   const { data: statementDetail } = useQuery({
-    queryKey: ["statement-detail", selectedStatementId],
+    queryKey: ["statement-detail", user?.account_id, selectedStatementId],
     queryFn: () => apiFetch<any>(`/api/v1/payroll/statements/${selectedStatementId}`),
-    enabled: Boolean(selectedStatementId),
+    enabled: Boolean(user) && Boolean(selectedStatementId),
+  });
+
+  const prepareRun = useMutation({
+    mutationFn: () =>
+      apiFetch<{ id: string; period_month: string; status: string }>("/api/v1/payroll/runs", {
+        method: "POST",
+        body: JSON.stringify({ period_month: prepareMonth }),
+      }),
+    onSuccess: (res) => {
+      setNotice(`Pay run ${res.period_month} ready (${res.status}).`);
+      setSelectedRunId(res.id);
+      void qc.invalidateQueries({ queryKey: ["pay-runs"] });
+      void qc.invalidateQueries({ queryKey: ["pay-run-detail", user?.account_id, res.id] });
+    },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
 
   const resolveAdj = useMutation({
@@ -98,17 +125,31 @@ export default function PayrollPage() {
 
       {isFinance && (
         <div className="space-y-5 print:hidden">
-          <div className="flex flex-wrap items-center gap-2">
-            {(runs?.items || []).map((r) => (
-              <Button
-                key={r.id}
-                size="sm"
-                variant={selectedRunId === r.id ? "primary" : "outline"}
-                onClick={() => setSelectedRunId(r.id)}
-              >
-                {r.period_month} ({r.status})
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {(runs?.items || []).map((r) => (
+                <Button
+                  key={r.id}
+                  size="sm"
+                  variant={selectedRunId === r.id ? "primary" : "outline"}
+                  onClick={() => setSelectedRunId(r.id)}
+                >
+                  {r.period_month} ({r.status})
+                </Button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <Input
+                aria-label="Prepare pay run month"
+                type="month"
+                value={prepareMonth}
+                onChange={(e) => setPrepareMonth(e.target.value)}
+                className="w-36 text-xs"
+              />
+              <Button size="sm" variant="outline" onClick={() => prepareRun.mutate()} disabled={!prepareMonth || prepareRun.isPending}>
+                Prepare run
               </Button>
-            ))}
+            </div>
           </div>
 
           {runDetail && (
@@ -144,8 +185,16 @@ export default function PayrollPage() {
                 <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs space-y-2">
                   <div className="font-semibold text-amber-900">Unresolved items blocking finalization:</div>
                   {(runDetail.pending_attendance_corrections || []).map((p: any) => (
-                    <div key={p.request_id}>
-                      Pending attendance correction ({p.local_date}): {p.subject} — open in Requests
+                    <div key={p.request_id} className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Pending attendance correction ({p.local_date}): {p.subject}
+                      </span>
+                      <Link
+                        to={`/requests?id=${p.request_id}`}
+                        className="font-semibold text-indigo-700 hover:underline"
+                      >
+                        Open in Requests →
+                      </Link>
                     </div>
                   ))}
                   {(runDetail.adjustment_lines || [])

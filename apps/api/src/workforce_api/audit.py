@@ -14,22 +14,34 @@ def build_audit_stmt(
     object_id: str,
     action: str,
     changed_fields: list[str] | dict[str, Any],
+    where_sql: str | None = None,
+    where_params: tuple[Any, ...] = (),
 ) -> Any:
+    base_params: tuple[Any, ...] = (
+        new_id("aud"),
+        org_id,
+        actor_account_id,
+        object_type,
+        object_id,
+        action,
+        json.dumps(changed_fields),
+        now_utc_iso(),
+    )
+    if where_sql:
+        return db.prepare(
+            f"""
+            INSERT INTO audit_events (id, org_id, actor_account_id, object_type, object_id, action, changed_fields_json, created_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE {where_sql}
+            """,
+            (*base_params, *where_params),
+        )
     return db.prepare(
         """
         INSERT INTO audit_events (id, org_id, actor_account_id, object_type, object_id, action, changed_fields_json, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (
-            new_id("aud"),
-            org_id,
-            actor_account_id,
-            object_type,
-            object_id,
-            action,
-            json.dumps(changed_fields),
-            now_utc_iso(),
-        ),
+        base_params,
     )
 
 

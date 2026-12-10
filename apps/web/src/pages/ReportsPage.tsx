@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -6,32 +6,103 @@ import { ChartWithTable } from "@/components/ChartWithTable";
 import { Badge, Button, Card, Input, Select } from "@/components/ui";
 
 export default function ReportsPage() {
-  const { hasRole } = useAuth();
+  const { user, hasRole } = useAuth();
   const isFinance = hasRole("finance");
   const isManagerOrHr = hasRole("manager", "hr", "org_admin");
   const [kind, setKind] = useState("coverage-gaps");
-  const [staffEmp, setStaffEmp] = useState("emp_aarav");
+  const [teamId, setTeamId] = useState("");
+  const [staffEmp, setStaffEmp] = useState("");
   const [staffDate, setStaffDate] = useState("2026-12-18");
   const [reassignTask, setReassignTask] = useState("");
+  const [newOwnerId, setNewOwnerId] = useState("");
+  const [cycleId, setCycleId] = useState("");
   const [poolBudget, setPoolBudget] = useState("25000.00");
   const [poolRate, setPoolRate] = useState("500");
 
   const { data: report } = useQuery({
-    queryKey: ["report", kind],
+    queryKey: ["report", user?.account_id, kind],
     queryFn: () => apiFetch<{ kind: string; period: string; rows: any[]; summary: Record<string, unknown> }>(`/api/v1/reports/${kind}`),
+    enabled: Boolean(user),
   });
+
+  const { data: teamsData } = useQuery({
+    queryKey: ["teams-list", user?.account_id],
+    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/people/teams"),
+    enabled: Boolean(user) && isManagerOrHr,
+  });
+
+  const { data: empsData } = useQuery({
+    queryKey: ["employees-list", user?.account_id],
+    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/people/employees?page_size=100"),
+    enabled: Boolean(user) && isManagerOrHr,
+  });
+
+  const { data: tasksData } = useQuery({
+    queryKey: ["scenario-tasks", user?.account_id, teamId],
+    queryFn: () => apiFetch<{ items: any[] }>(`/api/v1/work/tasks?team_id=${encodeURIComponent(teamId)}&page_size=100`),
+    enabled: Boolean(user) && isManagerOrHr && Boolean(teamId),
+  });
+
+  const { data: cyclesData } = useQuery({
+    queryKey: ["bonus-cycles", user?.account_id],
+    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/bonuses/cycles"),
+    enabled: Boolean(user) && isFinance,
+  });
+
+  const teams = teamsData?.items || [];
+  const teamMembers = useMemo(
+    () => (empsData?.items || []).filter((e) => !teamId || e.team_id === teamId),
+    [empsData, teamId]
+  );
+  const openTeamTasks = useMemo(
+    () => (tasksData?.items || []).filter((t) => t.status !== "done"),
+    [tasksData]
+  );
+  const altOwners = useMemo(
+    () => teamMembers.filter((e) => e.id !== staffEmp),
+    [teamMembers, staffEmp]
+  );
+
+  useEffect(() => {
+    if (!teamId && teams.length > 0) {
+      setTeamId(user?.team_id || teams[0].id);
+    }
+  }, [teams, teamId, user?.team_id]);
+
+  useEffect(() => {
+    if (teamMembers.length > 0 && !teamMembers.some((e) => e.id === staffEmp)) {
+      setStaffEmp(teamMembers[0].id);
+    }
+  }, [teamMembers, staffEmp]);
+
+  useEffect(() => {
+    if (altOwners.length > 0 && !altOwners.some((e) => e.id === newOwnerId)) {
+      setNewOwnerId(altOwners[0].id);
+    } else if (altOwners.length === 0) {
+      setNewOwnerId("");
+    }
+  }, [altOwners, newOwnerId]);
+
+  useEffect(() => {
+    const firstCycle = cyclesData?.items?.[0];
+    if (firstCycle && !cycleId) {
+      setCycleId(firstCycle.id);
+      if (firstCycle.budget_inr) setPoolBudget(String(firstCycle.budget_inr));
+      if (firstCycle.target_rate_bps != null) setPoolRate(String(firstCycle.target_rate_bps));
+    }
+  }, [cyclesData, cycleId]);
 
   const staffingScenario = useMutation({
     mutationFn: () =>
       apiFetch<any>("/api/v1/scenarios/staffing", {
         method: "POST",
         body: JSON.stringify({
-          team_id: "team_eng",
+          team_id: teamId,
           employee_id: staffEmp,
           proposed_leave_start: staffDate,
           proposed_leave_end: staffDate,
           reassigned_task_id: reassignTask || null,
-          new_task_owner_id: reassignTask ? "emp_diya" : null,
+          new_task_owner_id: reassignTask && newOwnerId ? newOwnerId : null,
         }),
       }),
   });
@@ -41,7 +112,7 @@ export default function ReportsPage() {
       apiFetch<any>("/api/v1/scenarios/bonus-pool", {
         method: "POST",
         body: JSON.stringify({
-          cycle_id: "cycle_2026_12",
+          cycle_id: cycleId || "cycle_2026_12",
           proposed_budget_inr: poolBudget,
           target_rate_bps: Number(poolRate),
         }),
@@ -166,18 +237,56 @@ export default function ReportsPage() {
               <h2 className="text-sm font-semibold text-slate-900">Staffing & Deadline Scenario</h2>
               <Badge tone="slate">Read-only preview</Badge>
             </div>
-            <div className="grid grid-cols-3 gap-2">
-              <Select aria-label="Employee" value={staffEmp} onChange={(e) => setStaffEmp(e.target.value)}>
-                <option value="emp_aarav">Aarav Sharma</option>
-                <option value="emp_diya">Diya Verma</option>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              <Select
+                aria-label="Scenario team"
+                value={teamId}
+                onChange={(e) => {
+                  setTeamId(e.target.value);
+                  setReassignTask("");
+                }}
+              >
+                {teams.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
               </Select>
-              <Input type="date" value={staffDate} onChange={(e) => setStaffDate(e.target.value)} />
-              <Select aria-label="Reassign Friday task" value={reassignTask} onChange={(e) => setReassignTask(e.target.value)}>
-                <option value="">Keep task_2 on Aarav</option>
-                <option value="task_2">Reassign task_2 to Diya</option>
+              <Select aria-label="Employee" value={staffEmp} onChange={(e) => setStaffEmp(e.target.value)}>
+                {teamMembers.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.full_name}
+                  </option>
+                ))}
+              </Select>
+              <Input aria-label="Leave date" type="date" value={staffDate} onChange={(e) => setStaffDate(e.target.value)} />
+              <Select
+                aria-label="Reassign task"
+                value={reassignTask}
+                onChange={(e) => setReassignTask(e.target.value)}
+                className="sm:col-span-2"
+              >
+                <option value="">Keep current task assignments</option>
+                {openTeamTasks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.title} ({t.due_date})
+                  </option>
+                ))}
+              </Select>
+              <Select
+                aria-label="Alternate task owner"
+                value={newOwnerId}
+                onChange={(e) => setNewOwnerId(e.target.value)}
+                disabled={!reassignTask || altOwners.length === 0}
+              >
+                {altOwners.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    To: {e.full_name}
+                  </option>
+                ))}
               </Select>
             </div>
-            <Button size="sm" onClick={() => staffingScenario.mutate()}>
+            <Button size="sm" onClick={() => staffingScenario.mutate()} disabled={!teamId || !staffEmp}>
               Run staffing preview
             </Button>
             {staffingScenario.data && (

@@ -1,39 +1,89 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { Badge, Button, Card, Input, statusTone } from "@/components/ui";
 
+const ALL_ROLES = ["employee", "manager", "hr", "finance", "office_services", "org_admin"] as const;
+
 export default function SettingsPage() {
-  const { hasRole } = useAuth();
+  const { user, hasRole } = useAuth();
   const qc = useQueryClient();
+  const isAdmin = hasRole("org_admin");
   const [createdFeed, setCreatedFeed] = useState("");
   const [holidayDate, setHolidayDate] = useState("2027-01-26");
   const [holidayName, setHolidayName] = useState("Republic Day");
+  const [roleDrafts, setRoleDrafts] = useState<Record<string, string[]>>({});
+  const [notice, setNotice] = useState("");
 
   const { data: tokens } = useQuery({
-    queryKey: ["cal-tokens"],
+    queryKey: ["cal-tokens", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/integrations/calendar-tokens"),
+    enabled: Boolean(user),
   });
 
   const { data: preview } = useQuery({
-    queryKey: ["digest-preview"],
+    queryKey: ["digest-preview", user?.account_id],
     queryFn: () => apiFetch<any>("/api/v1/integrations/digests/preview"),
+    enabled: Boolean(user),
   });
 
   const { data: dests } = useQuery({
-    queryKey: ["destinations"],
+    queryKey: ["destinations", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/integrations/destinations"),
+    enabled: Boolean(user),
   });
 
   const { data: deliveries } = useQuery({
-    queryKey: ["deliveries"],
+    queryKey: ["deliveries", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/integrations/deliveries"),
+    enabled: Boolean(user),
   });
 
   const { data: cal } = useQuery({
-    queryKey: ["org-calendar"],
+    queryKey: ["org-calendar", user?.account_id],
     queryFn: () => apiFetch<any>("/api/v1/people/calendar"),
+    enabled: Boolean(user),
+  });
+
+  const { data: rolesData } = useQuery({
+    queryKey: ["roles-list", user?.account_id],
+    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/people/roles"),
+    enabled: Boolean(user) && isAdmin,
+  });
+
+  const accountsWithRoles = useMemo(() => {
+    const map = new Map<string, { account_id: string; full_name: string; email: string; is_active: number; roles: string[] }>();
+    for (const row of rolesData?.items || []) {
+      const existing = map.get(row.account_id) || {
+        account_id: row.account_id,
+        full_name: row.full_name,
+        email: row.email,
+        is_active: Number(row.is_active),
+        roles: [] as string[],
+      };
+      if (row.role && !existing.roles.includes(row.role)) {
+        existing.roles.push(row.role);
+      }
+      map.set(row.account_id, existing);
+    }
+    return Array.from(map.values());
+  }, [rolesData]);
+
+  const updateRoles = useMutation({
+    mutationFn: (arg: { account_id: string; roles: string[] }) =>
+      apiFetch("/api/v1/people/roles", {
+        method: "PUT",
+        body: JSON.stringify({
+          account_id: arg.account_id,
+          assignments: arg.roles.map((r) => ({ role: r, scope_type: "org", scope_id: null })),
+        }),
+      }),
+    onSuccess: () => {
+      setNotice("Role assignments updated.");
+      void qc.invalidateQueries({ queryKey: ["roles-list"] });
+    },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
 
   const createCalToken = useMutation({
@@ -65,7 +115,10 @@ export default function SettingsPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-xl font-semibold text-slate-900">Settings, Calendars & Integrations</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-xl font-semibold text-slate-900">Settings, Calendars & Integrations</h1>
+        {notice && <Badge tone="indigo">{notice}</Badge>}
+      </div>
 
       <div className="grid gap-4 md:grid-cols-2">
         <Card className="space-y-3">
@@ -160,6 +213,45 @@ export default function SettingsPage() {
           </div>
         )}
       </Card>
+
+      {isAdmin && (
+        <Card className="space-y-3">
+          <h2 className="text-sm font-semibold text-slate-900">Role Assignments (Org Admin)</h2>
+          <div className="divide-y divide-slate-100 text-xs">
+            {accountsWithRoles.map((acc) => {
+              const current = roleDrafts[acc.account_id] ?? acc.roles;
+              const toggleRole = (role: string) => {
+                const next = current.includes(role) ? current.filter((r) => r !== role) : [...current, role];
+                setRoleDrafts((prev) => ({ ...prev, [acc.account_id]: next }));
+              };
+              return (
+                <div key={acc.account_id} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium text-slate-900">{acc.full_name}</div>
+                    <div className="text-slate-500">{acc.email}</div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {ALL_ROLES.map((r) => (
+                      <label key={r} className="inline-flex items-center gap-1 cursor-pointer">
+                        <input type="checkbox" checked={current.includes(r)} onChange={() => toggleRole(r)} />
+                        <span>{r}</span>
+                      </label>
+                    ))}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => updateRoles.mutate({ account_id: acc.account_id, roles: current })}
+                      disabled={updateRoles.isPending}
+                    >
+                      Save roles
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
     </div>
   );
 }

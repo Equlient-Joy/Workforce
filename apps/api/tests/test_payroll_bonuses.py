@@ -136,3 +136,53 @@ async def test_review_publish_bonus_override_and_budget_limit(client, env):
     st = await db.fetch_one("SELECT bonus_paise, net_paise FROM pay_statements WHERE id = 'st_12_aarav'")
     assert st["bonus_paise"] == 1_000_000
     assert st["net_paise"] == 16_000_000
+
+
+@pytest.mark.anyio
+async def test_adjustment_bumps_run_version_and_finalize_audit_is_conditional(client, env):
+    db = D1Client(env.DB)
+    before_run = await db.fetch_one("SELECT version FROM pay_runs WHERE id = 'run_2026_12'")
+    assert before_run["version"] == 1
+
+    prep_csrf = await login_as(client, "finance.prep@workforce.demo")
+    prep_headers = {"X-CSRF-Token": prep_csrf, "Origin": "http://testserver"}
+    adj = await client.post(
+        "/api/v1/payroll/statements/st_12_aarav/adjustments",
+        json={"kind": "addition", "description": "Travel stipend", "amount_inr": "500.00", "resolved": False},
+        headers=prep_headers,
+    )
+    assert adj.status_code == 201
+    after_run = await db.fetch_one("SELECT version FROM pay_runs WHERE id = 'run_2026_12'")
+    assert after_run["version"] == 2
+
+    # Unblocking pre-checks then simulating concurrent version bump inside batch leaves zero finalize audit rows
+    await db.execute("UPDATE pay_adjustment_lines SET resolved = 1 WHERE statement_id IN (SELECT id FROM pay_statements WHERE pay_run_id = 'run_2026_12')")
+    await db.execute("UPDATE requests SET status = 'approved' WHERE id = 'req_att_1'")
+
+    orig_batch = db.batch
+
+    # Simulate another transaction bumping pay_runs.version right before finalize batch executes
+    rev_csrf = await login_as(client, "finance.rev@workforce.demo")
+    rev_headers = {"X-CSRF-Token": rev_csrf, "Origin": "http://testserver"}
+    orig_client_batch = D1Client.batch
+
+    async def racing_batch(self, stmts):
+        if any("SET status = 'finalized'" in getattr(s, "_sql", "") for s in stmts):
+            await orig_client_batch(
+                self,
+                [self.prepare("UPDATE pay_runs SET version = version + 1 WHERE id = 'run_2026_12'")],
+            )
+        return await orig_client_batch(self, stmts)
+
+    D1Client.batch = racing_batch
+    try:
+        conflict = await client.post("/api/v1/payroll/runs/run_2026_12/finalize", headers=rev_headers)
+        assert conflict.status_code == 409
+    finally:
+        D1Client.batch = orig_client_batch
+
+    aud = await db.fetch_all("SELECT * FROM audit_events WHERE object_type = 'pay_run' AND object_id = 'run_2026_12' AND action = 'finalize'")
+    assert aud == []
+    st_row = await db.fetch_one("SELECT approver_name FROM pay_statements WHERE id = 'st_12_aarav'")
+    assert st_row["approver_name"] is None
+    _ = before_run, orig_batch
