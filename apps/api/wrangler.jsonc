@@ -1,0 +1,32 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "workforce-api",
+  "main": "src/workforce_api/main.py",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["python_workers"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    "APP_ENV": "local",
+    "BUSINESS_TIMEZONE": "Asia/Kolkata",
+    "INTEGRATION_MODE": "preview",
+    "MAX_ATTACHMENT_BYTES": "5242880"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "workforce-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "workforce-files"
+    }
+  ],
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  }
+}

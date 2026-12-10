@@ -1,0 +1,19 @@
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Vite / Wrangler
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+apps/web/test-results/
+apps/web/playwright-report/
