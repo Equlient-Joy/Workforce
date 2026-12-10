@@ -2,7 +2,19 @@ from __future__ import annotations
 
 from fastapi import FastAPI, Request
 
-from workforce_api.routers import attendance_leave, auth, people, requests, work
+from workforce_api.jobs import run_scheduled_jobs
+from workforce_api.routers import (
+    attachments,
+    attendance_leave,
+    auth,
+    integrations,
+    office_services,
+    payroll_performance,
+    people,
+    reports_scenarios,
+    requests,
+    work,
+)
 
 app = FastAPI(title="Workforce API", version="1.0.0", openapi_url="/api/v1/openapi.json")
 
@@ -31,6 +43,11 @@ app.include_router(people.router)
 app.include_router(work.router)
 app.include_router(attendance_leave.router)
 app.include_router(requests.router)
+app.include_router(payroll_performance.router)
+app.include_router(reports_scenarios.router)
+app.include_router(attachments.router)
+app.include_router(office_services.router)
+app.include_router(integrations.router)
 
 try:
     import workers.asgi as asgi
@@ -41,6 +58,6 @@ try:
             return await asgi.fetch(app, request, self.env, self.ctx)
 
         async def scheduled(self, controller, env, ctx):
-            return None
+            await run_scheduled_jobs(env)
 except ImportError:
     Default = None
