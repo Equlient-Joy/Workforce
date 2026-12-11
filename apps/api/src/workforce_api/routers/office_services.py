@@ -116,11 +116,16 @@ async def update_ticket(
     if not t:
         raise HTTPException(status_code=404, detail="Ticket not found")
     stmts = []
-    if payload.assignee_employee_id is not None or payload.resolution is not None:
+    assignee = payload.assignee_employee_id or None if payload.assignee_employee_id is not None else None
+    if payload.assignee_employee_id == "":
+        stmts.append(db.prepare("UPDATE tickets SET assignee_employee_id = NULL WHERE request_id = ?", (request_id,)))
+        if payload.resolution is not None:
+            stmts.append(db.prepare("UPDATE tickets SET resolution = ? WHERE request_id = ?", (payload.resolution, request_id)))
+    elif assignee is not None or payload.resolution is not None:
         stmts.append(
             db.prepare(
                 "UPDATE tickets SET assignee_employee_id = COALESCE(?, assignee_employee_id), resolution = COALESCE(?, resolution) WHERE request_id = ?",
-                (payload.assignee_employee_id, payload.resolution, request_id),
+                (assignee, payload.resolution, request_id),
             )
         )
     if payload.status is not None:

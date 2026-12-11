@@ -88,3 +88,28 @@ async def test_ics_feed_revocation_digest_preview_and_cron_month_end_clamp(clien
     # Monthly day_of_month=28 runs on Feb 28 (2027-02-28)
     r_feb = await run_scheduled_jobs(env, dt.datetime(2027, 2, 28, 10, 0, tzinfo=dt.timezone.utc))
     assert r_feb["created_tasks"] == 1
+
+    # Manual trigger endpoint + clearing owner_id on task / manager_id on employee
+    admin_csrf = await login_as(client, "admin@workforce.demo")
+    admin_headers = {"X-CSRF-Token": admin_csrf, "Origin": "http://testserver"}
+    job_resp = await client.post("/api/v1/integrations/jobs/run", headers=admin_headers)
+    assert job_resp.status_code == 200
+    assert "ist_date" in job_resp.json()
+
+    clear_owner = await client.patch(
+        "/api/v1/work/tasks/task_1",
+        json={"owner_id": None, "expected_version": 1},
+        headers=admin_headers,
+    )
+    assert clear_owner.status_code == 200
+    t1 = await client.get("/api/v1/work/tasks/task_1")
+    assert t1.json()["owner_id"] is None
+
+    clear_mgr = await client.patch(
+        "/api/v1/people/employees/emp_rohan",
+        json={"manager_id": None},
+        headers=admin_headers,
+    )
+    assert clear_mgr.status_code == 200
+    rohan = await client.get("/api/v1/people/employees/emp_rohan")
+    assert rohan.json()["manager_id"] is None

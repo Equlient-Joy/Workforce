@@ -7,14 +7,27 @@ import { Badge, Button, Card, Input, Select, statusTone } from "@/components/ui"
 
 type PeopleTab = "directory" | "org-chart" | "attendance" | "lifecycle" | "policies" | "reviews";
 
+function istToUtcIso(dateStr: string, hhmm: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const [hh, mm] = hhmm.split(":").map(Number);
+  const utcMs = Date.UTC(y, m - 1, d, hh - 5, mm - 30);
+  return new Date(utcMs).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
 export default function PeoplePage() {
   const { user, hasRole } = useAuth();
   const qc = useQueryClient();
   const [searchParams] = useSearchParams();
   const isHrAdmin = hasRole("hr", "org_admin");
+  const canInspectOthersAttendance = hasRole("manager", "hr", "finance", "org_admin");
   const [tab, setTab] = useState<PeopleTab>("directory");
   const [search, setSearch] = useState("");
+  const [selectedEmpId, setSelectedEmpId] = useState<string | null>(null);
+  const [attEmpId, setAttEmpId] = useState("");
   const [corrDate, setCorrDate] = useState("2026-12-08");
+  const [corrInTime, setCorrInTime] = useState("09:30");
+  const [corrOutTime, setCorrOutTime] = useState("18:30");
+  const [corrMode, setCorrMode] = useState("office");
   const [corrReason, setCorrReason] = useState("Badge reader offline");
   const [notice, setNotice] = useState("");
 
@@ -37,23 +50,41 @@ export default function PeoplePage() {
   const [lifeEmployeeId, setLifeEmployeeId] = useState("");
   const [lifeAnchorDate, setLifeAnchorDate] = useState("2026-12-15");
 
-  // Policy publish state
+  // Policy publish & ack matrix state
   const [polId, setPolId] = useState("");
   const [polVersionLabel, setPolVersionLabel] = useState("v2.1");
   const [polSummary, setPolSummary] = useState("");
   const [polAttachmentId, setPolAttachmentId] = useState<string | null>(null);
+  const [ackMatrixVersionId, setAckMatrixVersionId] = useState<string | null>(null);
 
-  // Per-review editable draft map
+  // Per-review editable draft map + new review creation state
   const [revDrafts, setRevDrafts] = useState<
     Record<string, { outcomes: string; feedback: string; rating: string; evidenceIds: string[] }>
   >({});
+  const [newRevEmpId, setNewRevEmpId] = useState("");
+  const [newRevGoal, setNewRevGoal] = useState("");
+  const [newRevOutcomes, setNewRevOutcomes] = useState("");
+  const [newRevFeedback, setNewRevFeedback] = useState("");
+  const [newRevRating, setNewRevRating] = useState("meets");
 
   useEffect(() => {
     const pTab = searchParams.get("tab") as PeopleTab | null;
+    const pEmp = searchParams.get("emp");
+    if (pEmp) {
+      setTab("directory");
+      setSelectedEmpId(pEmp);
+      return;
+    }
     if (pTab && ["directory", "org-chart", "attendance", "lifecycle", "policies", "reviews"].includes(pTab)) {
       setTab(pTab);
     }
   }, [searchParams]);
+
+  useEffect(() => {
+    if (user?.employee_id && !attEmpId) {
+      setAttEmpId(user.employee_id);
+    }
+  }, [user?.employee_id, attEmpId]);
 
   const { data: emps } = useQuery({
     queryKey: ["directory", user?.account_id, search],
@@ -67,22 +98,44 @@ export default function PeoplePage() {
     enabled: Boolean(user),
   });
 
+  const { data: empProfile } = useQuery({
+    queryKey: ["employee-detail", user?.account_id, selectedEmpId],
+    queryFn: () => apiFetch<any>(`/api/v1/people/employees/${selectedEmpId}`),
+    enabled: Boolean(user) && Boolean(selectedEmpId),
+  });
+
   const { data: orgChart } = useQuery({
     queryKey: ["org-chart", user?.account_id],
     queryFn: () => apiFetch<{ nodes: any[] }>("/api/v1/people/org-chart"),
     enabled: Boolean(user) && tab === "org-chart",
   });
 
+  const targetAttEmpId = attEmpId || user?.employee_id || "";
   const { data: att } = useQuery({
-    queryKey: ["my-attendance", user?.account_id],
-    queryFn: () => apiFetch<{ items: any[]; missing_dates: string[] }>("/api/v1/attendance/days"),
-    enabled: Boolean(user),
+    queryKey: ["my-attendance", user?.account_id, targetAttEmpId],
+    queryFn: () =>
+      apiFetch<{ items: any[]; missing_dates: string[]; today_ist: string }>(
+        `/api/v1/attendance/days?employee_id=${encodeURIComponent(targetAttEmpId)}`
+      ),
+    enabled: Boolean(user) && Boolean(targetAttEmpId),
+  });
+
+  const { data: leaveBalances } = useQuery({
+    queryKey: ["leave-balances", user?.account_id, targetAttEmpId],
+    queryFn: () => apiFetch<{ items: any[] }>(`/api/v1/leave/balances?employee_id=${encodeURIComponent(targetAttEmpId)}`),
+    enabled: Boolean(user) && Boolean(targetAttEmpId) && tab === "attendance",
   });
 
   const { data: leaves } = useQuery({
     queryKey: ["my-leaves", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/leave/requests"),
     enabled: Boolean(user),
+  });
+
+  const { data: ackMatrix } = useQuery({
+    queryKey: ["policy-acks", user?.account_id, ackMatrixVersionId],
+    queryFn: () => apiFetch<{ items: any[] }>(`/api/v1/policies/versions/${ackMatrixVersionId}/acknowledgements`),
+    enabled: Boolean(user) && isHrAdmin && Boolean(ackMatrixVersionId),
   });
 
   const { data: lifecycle } = useQuery({
@@ -131,6 +184,11 @@ export default function PeoplePage() {
     const pList = policies?.items || [];
     if (pList.length > 0 && !polId) setPolId(pList[0].id);
   }, [policies, polId]);
+
+  useEffect(() => {
+    const eList = emps?.items || [];
+    if (eList.length > 0 && !newRevEmpId) setNewRevEmpId(eList[0].id);
+  }, [emps, newRevEmpId]);
 
   const createEmp = useMutation({
     mutationFn: () =>
@@ -184,7 +242,9 @@ export default function PeoplePage() {
       setNotice("Employee archived and sessions revoked.");
       void qc.invalidateQueries({ queryKey: ["directory"] });
       void qc.invalidateQueries({ queryKey: ["org-chart"] });
+      void qc.invalidateQueries({ queryKey: ["employee-detail"] });
     },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
 
   const submitCorrection = useMutation({
@@ -193,22 +253,39 @@ export default function PeoplePage() {
         method: "POST",
         body: JSON.stringify({
           local_date: corrDate,
-          requested_clock_in_utc: `${corrDate}T04:00:00Z`,
-          requested_clock_out_utc: `${corrDate}T13:00:00Z`,
-          requested_mode: "office",
+          requested_clock_in_utc: istToUtcIso(corrDate, corrInTime),
+          requested_clock_out_utc: istToUtcIso(corrDate, corrOutTime),
+          requested_mode: corrMode,
           reason: corrReason,
         }),
       }),
     onSuccess: () => {
       setNotice("Attendance correction submitted.");
       void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
+      void qc.invalidateQueries({ queryKey: ["my-attendance"] });
     },
-    onError: (e: Error) => setNotice(e.message),
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
 
   const withdrawLeave = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/leave/requests/${id}/withdraw`, { method: "POST" }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["my-leaves"] }),
+    onSuccess: () => {
+      setNotice("Leave request withdrawn.");
+      void qc.invalidateQueries({ queryKey: ["my-leaves"] });
+      void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
+    },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
+  });
+
+  const cancelLeave = useMutation({
+    mutationFn: (id: string) => apiFetch(`/api/v1/leave/requests/${id}/cancel`, { method: "POST" }),
+    onSuccess: () => {
+      setNotice("Approved leave cancelled and balance restored.");
+      void qc.invalidateQueries({ queryKey: ["my-leaves"] });
+      void qc.invalidateQueries({ queryKey: ["leave-balances"] });
+      void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
+    },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
 
   const startLifecycle = useMutation({
@@ -230,18 +307,26 @@ export default function PeoplePage() {
 
   const completeLifeTask = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/lifecycle/tasks/${id}/complete`, { method: "POST" }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["lifecycle"] }),
+    onSuccess: () => {
+      setNotice("Checklist task completed.");
+      void qc.invalidateQueries({ queryKey: ["lifecycle"] });
+    },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
 
   const uploadPolicyFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
-    const fd = new FormData();
-    fd.append("file", f);
-    fd.append("owner_type", "policy");
-    fd.append("owner_id", polId || "pol_handbook");
-    const res = await apiFetch<{ id: string }>("/api/v1/attachments", { method: "POST", body: fd });
-    setPolAttachmentId(res.id);
+    try {
+      const fd = new FormData();
+      fd.append("file", f);
+      fd.append("owner_type", "policy");
+      fd.append("owner_id", polId || "pol_handbook");
+      const res = await apiFetch<{ id: string }>("/api/v1/attachments", { method: "POST", body: fd });
+      setPolAttachmentId(res.id);
+    } catch (err) {
+      setNotice(err instanceof ApiError ? err.detail : "File upload failed");
+    }
   };
 
   const publishPolicyVersion = useMutation({
@@ -265,7 +350,12 @@ export default function PeoplePage() {
 
   const ackPolicy = useMutation({
     mutationFn: (versionId: string) => apiFetch(`/api/v1/policies/versions/${versionId}/acknowledge`, { method: "POST" }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["policies"] }),
+    onSuccess: () => {
+      setNotice("Policy acknowledged.");
+      void qc.invalidateQueries({ queryKey: ["policies"] });
+      void qc.invalidateQueries({ queryKey: ["policy-acks"] });
+    },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
 
   const getRevDraft = (rev: any) =>
@@ -306,13 +396,40 @@ export default function PeoplePage() {
     onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
 
+  const createReview = useMutation({
+    mutationFn: () =>
+      apiFetch("/api/v1/reviews", {
+        method: "POST",
+        body: JSON.stringify({
+          cycle_id: "cycle_2026_12",
+          employee_id: newRevEmpId,
+          goals: newRevGoal.trim() ? [newRevGoal.trim()] : [],
+          outcomes_text: newRevOutcomes,
+          manager_feedback: newRevFeedback,
+          evidence_task_ids: [],
+          rating: newRevRating,
+        }),
+      }),
+    onSuccess: () => {
+      setNewRevGoal("");
+      setNewRevOutcomes("");
+      setNewRevFeedback("");
+      setNotice("Performance review submitted for HR publish.");
+      void qc.invalidateQueries({ queryKey: ["reviews"] });
+    },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
+  });
+
   const publishReview = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/reviews/${id}/publish`, { method: "POST" }),
     onSuccess: () => {
       setNotice("Review published and bonus proposal sent to Finance.");
       void qc.invalidateQueries({ queryKey: ["reviews"] });
     },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
+
+  const todayIst = att?.today_ist || "2026-12-11";
 
   return (
     <div className="space-y-5">
@@ -391,9 +508,15 @@ export default function PeoplePage() {
                   {(emps?.items || []).map((e) => {
                     const isEditing = editingEmpId === e.id;
                     return (
-                      <tr key={e.id}>
+                      <tr key={e.id} className={selectedEmpId === e.id ? "bg-indigo-50/50" : undefined}>
                         <td className="py-2 pr-4">
-                          <div className="font-medium text-slate-900">{e.full_name}</div>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedEmpId(e.id)}
+                            className="text-left font-medium text-indigo-700 hover:underline cursor-pointer"
+                          >
+                            {e.full_name}
+                          </button>
                           <div className="text-xs text-slate-500">{e.email}</div>
                         </td>
                         <td className="py-2 pr-4 text-xs">
@@ -484,6 +607,42 @@ export default function PeoplePage() {
               </table>
             </div>
           </Card>
+
+          {empProfile && (
+            <Card className="space-y-3 border-indigo-200">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    {empProfile.full_name} ({empProfile.employee_code})
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {empProfile.title} · {empProfile.team_name} · {empProfile.work_location}
+                  </p>
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => setSelectedEmpId(null)}>
+                  Close
+                </Button>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3 text-xs text-slate-700">
+                <div>Email: {empProfile.email}</div>
+                <div>Manager: {empProfile.manager_name || "None"}</div>
+                <div>Phone: {empProfile.phone || "—"}</div>
+                <div>Start date: {empProfile.start_date}</div>
+                <div>End date: {empProfile.end_date || "Active"}</div>
+                <div>Status: {empProfile.status}</div>
+              </div>
+              {empProfile.role_assignments?.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="font-medium text-slate-600">Roles:</span>
+                  {empProfile.role_assignments.map((ra: any, idx: number) => (
+                    <Badge key={idx} tone="indigo">
+                      {ra.role}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </Card>
+          )}
         </div>
       )}
 
@@ -527,35 +686,127 @@ export default function PeoplePage() {
       )}
 
       {tab === "attendance" && (
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="space-y-4">
+          <div className="grid gap-4 md:grid-cols-2">
+            <Card className="space-y-3">
+              <h2 className="text-sm font-semibold text-slate-900">Submit Attendance Correction</h2>
+              {(att?.missing_dates || []).length > 0 && (
+                <div className="text-xs text-amber-700">Missing/incomplete dates: {att?.missing_dates.join(", ")}</div>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <Input aria-label="Correction date" type="date" value={corrDate} onChange={(e) => setCorrDate(e.target.value)} />
+                <Select aria-label="Correction mode" value={corrMode} onChange={(e) => setCorrMode(e.target.value)}>
+                  <option value="office">office</option>
+                  <option value="remote">remote</option>
+                </Select>
+                <Input aria-label="Correction clock in IST" type="time" value={corrInTime} onChange={(e) => setCorrInTime(e.target.value)} />
+                <Input aria-label="Correction clock out IST" type="time" value={corrOutTime} onChange={(e) => setCorrOutTime(e.target.value)} />
+              </div>
+              <Input aria-label="Correction reason" value={corrReason} onChange={(e) => setCorrReason(e.target.value)} placeholder="Reason..." />
+              <Button size="sm" onClick={() => submitCorrection.mutate()} disabled={!corrReason.trim() || submitCorrection.isPending}>
+                Request correction
+              </Button>
+            </Card>
+
+            <Card className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-900">2026 Leave Balances</h2>
+                <span className="text-xs text-slate-500">
+                  {(emps?.items || []).find((e) => e.id === targetAttEmpId)?.full_name || user?.full_name}
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100 text-xs">
+                {(leaveBalances?.items || []).map((b: any) => (
+                  <div key={b.id} className="py-1.5 flex items-center justify-between">
+                    <span className="capitalize font-medium text-slate-800">{b.leave_type}</span>
+                    <span className="text-slate-600">
+                      {b.remaining_days}d left ({b.used_days} used / {b.allocated_days} allocated)
+                    </span>
+                  </div>
+                ))}
+                {(leaveBalances?.items || []).length === 0 && (
+                  <div className="text-slate-500 py-2">No leave entitlements recorded.</div>
+                )}
+              </div>
+            </Card>
+          </div>
+
           <Card className="space-y-3">
-            <h2 className="text-sm font-semibold text-slate-900">Submit Attendance Correction</h2>
-            {(att?.missing_dates || []).length > 0 && (
-              <div className="text-xs text-amber-700">Missing/incomplete dates: {att?.missing_dates.join(", ")}</div>
-            )}
-            <Input type="date" value={corrDate} onChange={(e) => setCorrDate(e.target.value)} />
-            <Input value={corrReason} onChange={(e) => setCorrReason(e.target.value)} placeholder="Reason..." />
-            <Button size="sm" onClick={() => submitCorrection.mutate()}>
-              Request correction
-            </Button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">Attendance History (Current Month)</h2>
+              {canInspectOthersAttendance && (
+                <Select
+                  aria-label="Inspect employee attendance"
+                  value={targetAttEmpId}
+                  onChange={(e) => setAttEmpId(e.target.value)}
+                  className="w-48 text-xs py-1"
+                >
+                  {(emps?.items || []).map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.full_name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 uppercase text-slate-500">
+                    <th className="py-2 pr-3">Date</th>
+                    <th className="py-2 pr-3">Mode</th>
+                    <th className="py-2 pr-3">Clock In (UTC)</th>
+                    <th className="py-2 pr-3">Clock Out (UTC)</th>
+                    <th className="py-2">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(att?.items || []).map((a: any) => (
+                    <tr key={a.id}>
+                      <td className="py-1.5 pr-3 font-medium text-slate-900">{a.local_date}</td>
+                      <td className="py-1.5 pr-3">{a.work_mode}</td>
+                      <td className="py-1.5 pr-3 text-slate-600">{a.clock_in_utc?.slice(11, 16) || "—"}</td>
+                      <td className="py-1.5 pr-3 text-slate-600">{a.clock_out_utc?.slice(11, 16) || "—"}</td>
+                      <td className="py-1.5">
+                        <Badge tone={statusTone(a.status)}>{a.status}</Badge>
+                      </td>
+                    </tr>
+                  ))}
+                  {(att?.items || []).length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="py-3 text-slate-500">
+                        No attendance records for this month yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </Card>
 
           <Card className="space-y-3">
             <h2 className="text-sm font-semibold text-slate-900">Leave Requests</h2>
             <div className="divide-y divide-slate-100 text-xs">
               {(leaves?.items || []).map((l) => (
-                <div key={l.request_id} className="py-2 flex items-center justify-between gap-2">
+                <div key={l.request_id} className="py-2 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="font-medium text-slate-900">
                       {l.employee_name} · {l.leave_type} ({l.start_date} → {l.end_date})
                     </div>
-                    <div className="text-slate-500">{l.days_charged} day(s)</div>
+                    <div className="text-slate-500">
+                      {l.days_charged} day(s){l.private_note ? ` · Note: ${l.private_note}` : ""}
+                    </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <Badge tone={statusTone(l.status)}>{l.status}</Badge>
                     {l.status === "pending" && l.employee_id === user?.employee_id && (
-                      <Button size="sm" variant="outline" onClick={() => withdrawLeave.mutate(l.request_id)}>
+                      <Button size="sm" variant="outline" onClick={() => withdrawLeave.mutate(l.request_id)} disabled={withdrawLeave.isPending}>
                         Withdraw
+                      </Button>
+                    )}
+                    {hasRole("hr") && l.status === "approved" && l.start_date > todayIst && (
+                      <Button size="sm" variant="outline" onClick={() => cancelLeave.mutate(l.request_id)} disabled={cancelLeave.isPending}>
+                        Cancel leave
                       </Button>
                     )}
                   </div>
@@ -657,28 +908,53 @@ export default function PeoplePage() {
             <Card key={p.id} className="space-y-3">
               <h2 className="text-sm font-semibold text-slate-900">{p.title}</h2>
               {p.versions.map((v: any) => (
-                <div key={v.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-xs">
-                  <div>
-                    <div className="font-medium text-slate-900">
-                      {v.version_label} — {v.summary}
+                <div key={v.id} className="space-y-2 border-t border-slate-100 pt-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-medium text-slate-900">
+                        {v.version_label} — {v.summary}
+                      </div>
+                      {v.attachment_id && (
+                        <a
+                          href={`/api/v1/attachments/${v.attachment_id}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-indigo-600 hover:underline"
+                        >
+                          Download handbook PDF
+                        </a>
+                      )}
                     </div>
-                    {v.attachment_id && (
-                      <a
-                        href={`/api/v1/attachments/${v.attachment_id}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-indigo-600 hover:underline"
-                      >
-                        Download handbook PDF
-                      </a>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {isHrAdmin && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setAckMatrixVersionId(ackMatrixVersionId === v.id ? null : v.id)}
+                        >
+                          {ackMatrixVersionId === v.id ? "Hide acknowledgements" : "View acknowledgements"}
+                        </Button>
+                      )}
+                      {v.acknowledged_by_me ? (
+                        <Badge tone="green">Acknowledged</Badge>
+                      ) : (
+                        <Button size="sm" onClick={() => ackPolicy.mutate(v.id)} disabled={ackPolicy.isPending}>
+                          Acknowledge
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                  {v.acknowledged_by_me ? (
-                    <Badge tone="green">Acknowledged</Badge>
-                  ) : (
-                    <Button size="sm" onClick={() => ackPolicy.mutate(v.id)}>
-                      Acknowledge
-                    </Button>
+                  {isHrAdmin && ackMatrixVersionId === v.id && ackMatrix && (
+                    <div className="rounded bg-slate-50 p-2 grid gap-1 sm:grid-cols-2 lg:grid-cols-3">
+                      {ackMatrix.items.map((row: any) => (
+                        <div key={row.employee_id} className="flex items-center justify-between gap-2">
+                          <span className="truncate">{row.full_name}</span>
+                          <Badge tone={row.acknowledged_at ? "green" : "amber"}>
+                            {row.acknowledged_at ? row.acknowledged_at.slice(0, 10) : "Pending"}
+                          </Badge>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
               ))}
@@ -689,9 +965,43 @@ export default function PeoplePage() {
 
       {tab === "reviews" && (
         <div className="space-y-4">
+          {hasRole("manager", "hr") && (
+            <Card className="space-y-3">
+              <h2 className="text-sm font-semibold text-slate-900">Create / Submit Performance Review (2026 Q4)</h2>
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                <Select aria-label="Review employee" value={newRevEmpId} onChange={(e) => setNewRevEmpId(e.target.value)}>
+                  {(emps?.items || []).map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.full_name}
+                    </option>
+                  ))}
+                </Select>
+                <Input aria-label="Review goal" placeholder="Goal..." value={newRevGoal} onChange={(e) => setNewRevGoal(e.target.value)} />
+                <Input aria-label="Review outcomes" placeholder="Outcomes summary..." value={newRevOutcomes} onChange={(e) => setNewRevOutcomes(e.target.value)} />
+                <Input aria-label="Review feedback" placeholder="Manager feedback..." value={newRevFeedback} onChange={(e) => setNewRevFeedback(e.target.value)} />
+                <div className="flex gap-2">
+                  <Select aria-label="New review rating" value={newRevRating} onChange={(e) => setNewRevRating(e.target.value)} className="w-28">
+                    <option value="below">below</option>
+                    <option value="meets">meets</option>
+                    <option value="exceeds">exceeds</option>
+                  </Select>
+                  <Button size="sm" onClick={() => createReview.mutate()} disabled={!newRevEmpId || !newRevOutcomes.trim() || createReview.isPending}>
+                    Save review
+                  </Button>
+                </div>
+              </div>
+            </Card>
+          )}
           {(reviews?.items || []).map((rev) => {
             const draft = getRevDraft(rev);
             const empTasks = (tasksData?.items || []).filter((t) => t.owner_id === rev.employee_id || draft.evidenceIds.includes(t.id));
+            const goals = (() => {
+              try {
+                return JSON.parse(rev.goals_json || "[]") as string[];
+              } catch {
+                return [];
+              }
+            })();
             return (
               <Card key={rev.id} className="space-y-2">
                 <div className="flex items-center justify-between">
@@ -703,10 +1013,11 @@ export default function PeoplePage() {
                   </div>
                   <Badge tone={statusTone(rev.status)}>{rev.status}</Badge>
                 </div>
-                <p className="text-xs text-slate-700">Outcomes: {rev.outcomes_text}</p>
+                {goals.length > 0 && <p className="text-xs text-slate-600">Goals: {goals.join("; ")}</p>}
+                {rev.outcomes_text && <p className="text-xs text-slate-700">Outcomes: {rev.outcomes_text}</p>}
                 {rev.manager_feedback && <p className="text-xs text-slate-600">Manager feedback: {rev.manager_feedback}</p>}
                 <p className="text-xs text-slate-600">Rating: {rev.rating || "Pending"}</p>
-                {hasRole("manager") && rev.status === "draft" && (
+                {hasRole("manager", "hr") && rev.status !== "published" && (
                   <div className="space-y-2 border-t border-slate-100 pt-2">
                     <div className="flex flex-wrap gap-2">
                       <Input

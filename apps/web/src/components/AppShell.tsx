@@ -39,6 +39,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     { to: "/requests", label: "Requests", icon: Inbox },
     { to: "/reports", label: "Reports", icon: FileBarChart2 },
   ];
+  const mobileNavItems = hasRole("finance")
+    ? [...navItems, { to: "/payroll", label: "Payroll", icon: Wallet }]
+    : navItems;
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50">
@@ -187,7 +190,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         aria-label="Mobile"
         className="fixed bottom-0 inset-x-0 z-30 flex justify-around border-t border-slate-200 bg-white py-2 md:hidden print:hidden"
       >
-        {navItems.map(({ to, label, icon: Icon }) => (
+        {mobileNavItems.map(({ to, label, icon: Icon }) => (
           <NavLink
             key={to}
             to={to}

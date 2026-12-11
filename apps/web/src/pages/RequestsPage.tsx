@@ -13,6 +13,7 @@ export default function RequestsPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [decisionComment, setDecisionComment] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const [notice, setNotice] = useState("");
 
   // Ticket form & selection
   const [tktCategory, setTktCategory] = useState("it");
@@ -28,10 +29,10 @@ export default function RequestsPage() {
   const [expCat, setExpCat] = useState("Travel");
   const [expDate, setExpDate] = useState("2026-12-11");
   const [expAttId, setExpAttId] = useState<string | null>(null);
-  const [reimbRef, setReimbRef] = useState("UTR-2026-881");
+  const [reimbRefs, setReimbRefs] = useState<Record<string, string>>({});
 
   // Loan form
-  const [loanAssetId, setLoanAssetId] = useState("asset_monitor_02");
+  const [loanAssetId, setLoanAssetId] = useState("");
   const [loanDue, setLoanDue] = useState("2026-12-30");
 
   useEffect(() => {
@@ -90,6 +91,15 @@ export default function RequestsPage() {
     enabled: Boolean(user),
   });
 
+  useEffect(() => {
+    const avail = (assets?.items || []).filter((a) => a.status === "available");
+    if (avail.length > 0 && !avail.some((a) => a.id === loanAssetId)) {
+      setLoanAssetId(avail[0].id);
+    } else if (avail.length === 0) {
+      setLoanAssetId("");
+    }
+  }, [assets, loanAssetId]);
+
   const decide = useMutation({
     mutationFn: (arg: { id: string; action: "approve" | "reject"; version: number }) =>
       apiFetch(`/api/v1/requests/${arg.id}/decide`, {
@@ -98,9 +108,17 @@ export default function RequestsPage() {
       }),
     onSuccess: () => {
       setErrorMsg("");
+      setNotice("Decision recorded.");
       setDecisionComment("");
       void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
-      void qc.invalidateQueries({ queryKey: ["request-detail", selectedId] });
+      void qc.invalidateQueries({ queryKey: ["request-detail"] });
+      void qc.invalidateQueries({ queryKey: ["leave-balances"] });
+      void qc.invalidateQueries({ queryKey: ["my-leaves"] });
+      void qc.invalidateQueries({ queryKey: ["assets"] });
+      void qc.invalidateQueries({ queryKey: ["expenses"] });
+      void qc.invalidateQueries({ queryKey: ["bonus-proposals"] });
+      void qc.invalidateQueries({ queryKey: ["pay-run-detail"] });
+      void qc.invalidateQueries({ queryKey: ["notifications"] });
     },
     onError: (e: ApiError) => setErrorMsg(e.detail || e.message),
   });
@@ -108,9 +126,25 @@ export default function RequestsPage() {
   const acceptSwap = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/swaps/${id}/accept`, { method: "POST" }),
     onSuccess: () => {
+      setErrorMsg("");
+      setNotice("Shift swap accepted and routed to manager.");
       void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
-      void qc.invalidateQueries({ queryKey: ["request-detail", selectedId] });
+      void qc.invalidateQueries({ queryKey: ["request-detail"] });
     },
+    onError: (e: ApiError) => setErrorMsg(e.detail || e.message),
+  });
+
+  const cancelApprovedLeave = useMutation({
+    mutationFn: (id: string) => apiFetch(`/api/v1/leave/requests/${id}/cancel`, { method: "POST" }),
+    onSuccess: () => {
+      setErrorMsg("");
+      setNotice("Approved leave cancelled and balance restored.");
+      void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
+      void qc.invalidateQueries({ queryKey: ["request-detail"] });
+      void qc.invalidateQueries({ queryKey: ["my-leaves"] });
+      void qc.invalidateQueries({ queryKey: ["leave-balances"] });
+    },
+    onError: (e: ApiError) => setErrorMsg(e.detail || e.message),
   });
 
   const createTicket = useMutation({
@@ -120,11 +154,14 @@ export default function RequestsPage() {
         body: JSON.stringify({ category: tktCategory, subject: tktSubject, description: tktDesc }),
       }),
     onSuccess: () => {
+      setErrorMsg("");
+      setNotice("Ticket submitted.");
       setTktSubject("");
       setTktDesc("");
       void qc.invalidateQueries({ queryKey: ["tickets"] });
       void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
     },
+    onError: (e: ApiError) => setErrorMsg(e.detail || e.message),
   });
 
   const resolveTicket = useMutation({
@@ -137,7 +174,13 @@ export default function RequestsPage() {
           assignee_employee_id: arg.assignee_employee_id,
         }),
       }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["tickets"] }),
+    onSuccess: () => {
+      setErrorMsg("");
+      setNotice("Ticket updated.");
+      void qc.invalidateQueries({ queryKey: ["tickets"] });
+      void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
+    },
+    onError: (e: ApiError) => setErrorMsg(e.detail || e.message),
   });
 
   const addTicketComment = useMutation({
@@ -147,20 +190,27 @@ export default function RequestsPage() {
         body: JSON.stringify({ body: tktComment }),
       }),
     onSuccess: () => {
+      setErrorMsg("");
       setTktComment("");
       void qc.invalidateQueries({ queryKey: ["ticket-comments"] });
     },
+    onError: (e: ApiError) => setErrorMsg(e.detail || e.message),
   });
 
   const uploadReceipt = async (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
-    const fd = new FormData();
-    fd.append("file", f);
-    fd.append("owner_type", "expense");
-    fd.append("owner_id", "pending");
-    const res = await apiFetch<{ id: string }>("/api/v1/attachments", { method: "POST", body: fd });
-    setExpAttId(res.id);
+    try {
+      const fd = new FormData();
+      fd.append("file", f);
+      fd.append("owner_type", "expense");
+      fd.append("owner_id", "pending");
+      const res = await apiFetch<{ id: string }>("/api/v1/attachments", { method: "POST", body: fd });
+      setExpAttId(res.id);
+      setErrorMsg("");
+    } catch (err) {
+      setErrorMsg(err instanceof ApiError ? err.detail : "Receipt upload failed");
+    }
   };
 
   const submitExpense = useMutation({
@@ -175,38 +225,62 @@ export default function RequestsPage() {
         }),
       }),
     onSuccess: () => {
+      setErrorMsg("");
+      setNotice("Expense claim submitted.");
       setExpAttId(null);
       void qc.invalidateQueries({ queryKey: ["expenses"] });
       void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
     },
+    onError: (e: ApiError) => setErrorMsg(e.detail || e.message),
   });
 
   const reimburseExpense = useMutation({
     mutationFn: (id: string) =>
       apiFetch(`/api/v1/expenses/${id}/reimburse`, {
         method: "POST",
-        body: JSON.stringify({ reimbursement_ref: reimbRef }),
+        body: JSON.stringify({ reimbursement_ref: reimbRefs[id] ?? "UTR-2026-881" }),
       }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["expenses"] }),
+    onSuccess: () => {
+      setErrorMsg("");
+      setNotice("Expense marked reimbursed.");
+      void qc.invalidateQueries({ queryKey: ["expenses"] });
+      void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
+    },
+    onError: (e: ApiError) => setErrorMsg(e.detail || e.message),
   });
 
   const requestLoan = useMutation({
     mutationFn: () =>
       apiFetch("/api/v1/loans", { method: "POST", body: JSON.stringify({ asset_id: loanAssetId, due_date: loanDue }) }),
     onSuccess: () => {
+      setErrorMsg("");
+      setNotice("Equipment loan requested.");
       void qc.invalidateQueries({ queryKey: ["assets"] });
       void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
     },
+    onError: (e: ApiError) => setErrorMsg(e.detail || e.message),
   });
 
   const issueLoan = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/loans/${id}/issue`, { method: "POST" }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["assets"] }),
+    onSuccess: () => {
+      setErrorMsg("");
+      setNotice("Equipment loan issued.");
+      void qc.invalidateQueries({ queryKey: ["assets"] });
+      void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
+    },
+    onError: (e: ApiError) => setErrorMsg(e.detail || e.message),
   });
 
   const returnLoan = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/loans/${id}/return`, { method: "POST" }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["assets"] }),
+    onSuccess: () => {
+      setErrorMsg("");
+      setNotice("Equipment return recorded.");
+      void qc.invalidateQueries({ queryKey: ["assets"] });
+      void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
+    },
+    onError: (e: ApiError) => setErrorMsg(e.detail || e.message),
   });
 
   return (
@@ -229,6 +303,7 @@ export default function RequestsPage() {
       </div>
 
       {errorMsg && <div className="rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-700">{errorMsg}</div>}
+      {notice && <div className="rounded-md bg-indigo-50 px-3 py-2 text-xs text-indigo-800">{notice}</div>}
 
       {tab === "inbox" && (
         <div className="grid gap-4 lg:grid-cols-3">
@@ -278,6 +353,64 @@ export default function RequestsPage() {
                   Requester: {detail.requester_name} · Version: {detail.version}
                 </div>
 
+                {detail.kind === "leave" && detail.detail && (
+                  <div className="rounded bg-slate-50 p-2 text-xs space-y-0.5 text-slate-700">
+                    <div>
+                      Type: <span className="capitalize">{detail.detail.leave_type}</span> · {detail.detail.start_date} →{" "}
+                      {detail.detail.end_date} ({detail.detail.days_charged}d)
+                    </div>
+                    {detail.detail.private_note && <div>Note: {detail.detail.private_note}</div>}
+                  </div>
+                )}
+
+                {detail.kind === "attendance_correction" && detail.detail && (
+                  <div className="rounded bg-slate-50 p-2 text-xs space-y-0.5 text-slate-700">
+                    <div>Mode: {detail.detail.requested_mode}</div>
+                    <div>
+                      Window: {detail.detail.requested_clock_in_utc?.slice(11, 16)}–
+                      {detail.detail.requested_clock_out_utc?.slice(11, 16)} UTC
+                    </div>
+                    <div>Reason: {detail.detail.reason}</div>
+                  </div>
+                )}
+
+                {detail.kind === "expense" && detail.detail && (
+                  <div className="rounded bg-slate-50 p-2 text-xs space-y-0.5 text-slate-700">
+                    <div>
+                      Category: {detail.detail.category} · Date: {detail.detail.expense_date}
+                    </div>
+                    {detail.detail.receipt_attachment_id && (
+                      <a
+                        href={`/api/v1/attachments/${detail.detail.receipt_attachment_id}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-indigo-600 underline"
+                      >
+                        View receipt
+                      </a>
+                    )}
+                  </div>
+                )}
+
+                {detail.kind === "equipment_loan" && detail.detail && (
+                  <div className="rounded bg-slate-50 p-2 text-xs space-y-0.5 text-slate-700">
+                    <div>
+                      Asset: {detail.detail.asset_tag} — {detail.detail.asset_name}
+                    </div>
+                    <div>
+                      Due: {detail.detail.due_date} · Loan status: {detail.detail.status}
+                    </div>
+                  </div>
+                )}
+
+                {detail.kind === "shift_swap" && detail.detail && (
+                  <div className="rounded bg-slate-50 p-2 text-xs text-slate-700">
+                    {detail.detail.teammate_accepted_at
+                      ? `Teammate accepted (${detail.detail.teammate_accepted_at.slice(0, 10)}) — awaiting manager`
+                      : "Awaiting teammate acceptance"}
+                  </div>
+                )}
+
                 {detail.kind === "leave" && leaveImpact && (
                   <div className="rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs space-y-1">
                     <div className="font-semibold text-amber-900">
@@ -311,8 +444,21 @@ export default function RequestsPage() {
                 {detail.kind === "shift_swap" &&
                   detail.status === "pending" &&
                   detail.current_approver_employee_id === user?.employee_id && (
-                    <Button size="sm" onClick={() => acceptSwap.mutate(detail.id)}>
+                    <Button size="sm" onClick={() => acceptSwap.mutate(detail.id)} disabled={acceptSwap.isPending}>
                       Accept shift swap
+                    </Button>
+                  )}
+
+                {detail.kind === "leave" &&
+                  detail.status === "approved" &&
+                  hasRole("hr") && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => cancelApprovedLeave.mutate(detail.id)}
+                      disabled={cancelApprovedLeave.isPending}
+                    >
+                      Cancel approved leave
                     </Button>
                   )}
 
@@ -327,6 +473,7 @@ export default function RequestsPage() {
                     <div className="flex gap-2">
                       <Button
                         size="sm"
+                        disabled={decide.isPending}
                         onClick={() => decide.mutate({ id: detail.id, action: "approve", version: detail.version })}
                       >
                         Approve
@@ -334,6 +481,7 @@ export default function RequestsPage() {
                       <Button
                         size="sm"
                         variant="danger"
+                        disabled={decide.isPending}
                         onClick={() => decide.mutate({ id: detail.id, action: "reject", version: detail.version })}
                       >
                         Reject
@@ -369,7 +517,7 @@ export default function RequestsPage() {
             </Select>
             <Input placeholder="Subject" value={tktSubject} onChange={(e) => setTktSubject(e.target.value)} />
             <Input placeholder="Details" value={tktDesc} onChange={(e) => setTktDesc(e.target.value)} />
-            <Button size="sm" onClick={() => createTicket.mutate()} disabled={!tktSubject.trim()}>
+            <Button size="sm" onClick={() => createTicket.mutate()} disabled={!tktSubject.trim() || createTicket.isPending}>
               Submit ticket
             </Button>
           </Card>
@@ -498,7 +646,7 @@ export default function RequestsPage() {
             <Input aria-label="Expense date" type="date" value={expDate} onChange={(e) => setExpDate(e.target.value)} />
             <Input aria-label="Receipt upload" type="file" accept=".pdf,.png,.jpg,.jpeg" onChange={uploadReceipt} />
             {expAttId && <Badge tone="green">Receipt uploaded</Badge>}
-            <Button size="sm" onClick={() => submitExpense.mutate()}>
+            <Button size="sm" onClick={() => submitExpense.mutate()} disabled={!expAmt.trim() || !expCat.trim() || submitExpense.isPending}>
               Submit claim
             </Button>
           </Card>
@@ -524,8 +672,13 @@ export default function RequestsPage() {
                   <Badge tone={statusTone(ex.status)}>{ex.status}</Badge>
                   {hasRole("finance") && ex.status === "approved" && !ex.reimbursed_at && (
                     <div className="flex items-center gap-1">
-                      <Input value={reimbRef} onChange={(e) => setReimbRef(e.target.value)} className="w-28 text-xs py-1" />
-                      <Button size="sm" onClick={() => reimburseExpense.mutate(ex.request_id)}>
+                      <Input
+                        aria-label={`Reimbursement ref for ${ex.request_id}`}
+                        value={reimbRefs[ex.request_id] ?? "UTR-2026-881"}
+                        onChange={(e) => setReimbRefs((prev) => ({ ...prev, [ex.request_id]: e.target.value }))}
+                        className="w-28 text-xs py-1"
+                      />
+                      <Button size="sm" onClick={() => reimburseExpense.mutate(ex.request_id)} disabled={reimburseExpense.isPending}>
                         Reimburse
                       </Button>
                     </div>
@@ -549,7 +702,7 @@ export default function RequestsPage() {
               ))}
             </Select>
             <Input type="date" value={loanDue} onChange={(e) => setLoanDue(e.target.value)} />
-            <Button size="sm" onClick={() => requestLoan.mutate()}>
+            <Button size="sm" onClick={() => requestLoan.mutate()} disabled={!loanAssetId || requestLoan.isPending}>
               Request loan
             </Button>
           </Card>
@@ -567,13 +720,13 @@ export default function RequestsPage() {
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge tone={statusTone(a.loan_status || a.status)}>{a.loan_status || a.status}</Badge>
-                  {hasRole("office_services") && a.loan_status === "approved" && (
-                    <Button size="sm" onClick={() => issueLoan.mutate(a.active_loan_request_id)}>
+                  {hasRole("office_services", "org_admin") && a.loan_status === "approved" && (
+                    <Button size="sm" onClick={() => issueLoan.mutate(a.active_loan_request_id)} disabled={issueLoan.isPending}>
                       Issue
                     </Button>
                   )}
-                  {hasRole("office_services") && a.loan_status === "issued" && (
-                    <Button size="sm" variant="outline" onClick={() => returnLoan.mutate(a.active_loan_request_id)}>
+                  {hasRole("office_services", "org_admin") && a.loan_status === "issued" && (
+                    <Button size="sm" variant="outline" onClick={() => returnLoan.mutate(a.active_loan_request_id)} disabled={returnLoan.isPending}>
                       Record return
                     </Button>
                   )}

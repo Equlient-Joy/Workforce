@@ -47,6 +47,12 @@ class CycleUpdate(BaseModel):
     target_rate_bps: int | None = None
 
 
+class SalaryRecordUpsert(BaseModel):
+    employee_id: str
+    effective_from: str
+    monthly_base_inr: str
+
+
 def _format_statement(st: dict) -> dict:
     return {
         **st,
@@ -493,6 +499,12 @@ async def submit_review(
 ):
     if payload.rating not in {"below", "meets", "exceeds"}:
         raise HTTPException(status_code=422, detail="Invalid rating")
+    cycle = await db.fetch_one("SELECT id FROM bonus_cycles WHERE id = ? AND org_id = ?", (payload.cycle_id, actor.org_id))
+    if not cycle:
+        raise HTTPException(status_code=404, detail="Bonus cycle not found")
+    emp = await db.fetch_one("SELECT id FROM employees WHERE id = ? AND org_id = ?", (payload.employee_id, actor.org_id))
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
     existing = await db.fetch_one(
         "SELECT * FROM performance_reviews WHERE cycle_id = ? AND employee_id = ? AND org_id = ?",
         (payload.cycle_id, payload.employee_id, actor.org_id),
@@ -693,3 +705,70 @@ async def override_bonus_proposal(
     if res[0]["changes"] == 0:
         raise HTTPException(status_code=404, detail="Bonus proposal not found")
     return {"request_id": request_id, "proposed_paise": new_paise, "proposed_inr": paise_to_str(new_paise)}
+
+
+@router.get("/api/v1/payroll/salaries")
+async def list_salary_records(actor: Actor = Depends(require_roles("finance")), db: D1Client = Depends(get_db)):
+    rows = await db.fetch_all(
+        """
+        SELECT sr.*, e.employee_code, e.full_name, e.status AS employee_status, t.name AS team_name
+        FROM salary_records sr
+        JOIN employees e ON e.id = sr.employee_id
+        JOIN teams t ON t.id = e.team_id
+        WHERE sr.org_id = ?
+        ORDER BY e.employee_code, sr.effective_from DESC
+        """,
+        (actor.org_id,),
+    )
+    return {"items": [{**r, "monthly_base_inr": paise_to_str(int(r["monthly_base_paise"]))} for r in rows]}
+
+
+@router.post("/api/v1/payroll/salaries", status_code=201)
+async def upsert_salary_record(
+    payload: SalaryRecordUpsert,
+    actor: Actor = Depends(require_roles("finance")),
+    db: D1Client = Depends(get_db),
+):
+    emp = await db.fetch_one("SELECT id FROM employees WHERE id = ? AND org_id = ?", (payload.employee_id, actor.org_id))
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    base_paise = str_to_paise(payload.monthly_base_inr)
+    if base_paise <= 0:
+        raise HTTPException(status_code=422, detail="Monthly base salary must be positive")
+    existing = await db.fetch_one(
+        "SELECT id FROM salary_records WHERE org_id = ? AND employee_id = ? AND effective_from = ?",
+        (actor.org_id, payload.employee_id, payload.effective_from),
+    )
+    if existing:
+        sal_id = existing["id"]
+        stmt = db.prepare(
+            "UPDATE salary_records SET monthly_base_paise = ? WHERE id = ? AND org_id = ?",
+            (base_paise, sal_id, actor.org_id),
+        )
+        action = "update"
+    else:
+        sal_id = new_id("sal")
+        stmt = db.prepare(
+            "INSERT INTO salary_records (id, org_id, employee_id, effective_from, monthly_base_paise) VALUES (?, ?, ?, ?, ?)",
+            (sal_id, actor.org_id, payload.employee_id, payload.effective_from, base_paise),
+        )
+        action = "create"
+    await db.batch([
+        stmt,
+        build_audit_stmt(
+            db,
+            org_id=actor.org_id,
+            actor_account_id=actor.account_id,
+            object_type="salary_record",
+            object_id=sal_id,
+            action=action,
+            changed_fields=["employee_id", "effective_from", "monthly_base_paise"],
+        ),
+    ])
+    return {
+        "id": sal_id,
+        "employee_id": payload.employee_id,
+        "effective_from": payload.effective_from,
+        "monthly_base_paise": base_paise,
+        "monthly_base_inr": paise_to_str(base_paise),
+    }

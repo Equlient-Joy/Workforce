@@ -186,3 +186,23 @@ async def test_adjustment_bumps_run_version_and_finalize_audit_is_conditional(cl
     st_row = await db.fetch_one("SELECT approver_name FROM pay_statements WHERE id = 'st_12_aarav'")
     assert st_row["approver_name"] is None
     _ = before_run, orig_batch
+
+
+@pytest.mark.anyio
+async def test_salary_records_rbac_and_upsert(client):
+    await login_as(client, "hr@workforce.demo")
+    assert (await client.get("/api/v1/payroll/salaries")).status_code == 403
+
+    fin_csrf = await login_as(client, "finance.prep@workforce.demo")
+    fin_headers = {"X-CSRF-Token": fin_csrf, "Origin": "http://testserver"}
+    listed = await client.get("/api/v1/payroll/salaries")
+    assert listed.status_code == 200
+    assert any(r["employee_id"] == "emp_aarav" for r in listed.json()["items"])
+
+    up = await client.post(
+        "/api/v1/payroll/salaries",
+        json={"employee_id": "emp_aarav", "effective_from": "2027-01-01", "monthly_base_inr": "165000.00"},
+        headers=fin_headers,
+    )
+    assert up.status_code == 201
+    assert up.json()["monthly_base_paise"] == 16_500_000

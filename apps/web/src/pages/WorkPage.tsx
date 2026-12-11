@@ -14,7 +14,10 @@ export default function WorkPage() {
   const [tab, setTab] = useState<"tasks" | "schedule" | "recurring">("tasks");
   const [viewMode, setViewMode] = useState<"list" | "board">("list");
   const [ownerFilter, setOwnerFilter] = useState("");
+  const [teamFilter, setTeamFilter] = useState("");
   const [overdueOnly, setOverdueOnly] = useState(false);
+  const [scheduleTeamFilter, setScheduleTeamFilter] = useState("");
+  const [scheduleDateFilter, setScheduleDateFilter] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
 
   // Task creation fields
@@ -48,24 +51,46 @@ export default function WorkPage() {
 
   useEffect(() => {
     const paramTab = searchParams.get("tab");
-    if (paramTab === "schedule" || paramTab === "recurring" || paramTab === "tasks") {
-      setTab(paramTab);
-    }
     const paramTask = searchParams.get("task");
+    const paramDate = searchParams.get("date");
+    const paramTeam = searchParams.get("team");
     if (paramTask) {
       setTab("tasks");
       setSelectedTaskId(paramTask);
+      return;
+    }
+    if (paramDate || paramTeam) {
+      setTab("schedule");
+      setScheduleDateFilter(paramDate || "");
+      setScheduleTeamFilter(paramTeam || "");
+      return;
+    }
+    if (paramTab === "schedule" || paramTab === "recurring" || paramTab === "tasks") {
+      setTab(paramTab);
     }
   }, [searchParams]);
 
   const { data: tasksData } = useQuery({
-    queryKey: ["work-tasks", user?.account_id, ownerFilter, overdueOnly],
+    queryKey: ["work-tasks", user?.account_id, ownerFilter, teamFilter, overdueOnly],
     queryFn: () => {
       const p = new URLSearchParams();
       if (ownerFilter) p.set("owner_id", ownerFilter);
+      if (teamFilter) p.set("team_id", teamFilter);
       if (overdueOnly) p.set("overdue", "true");
       return apiFetch<{ items: any[] }>(`/api/v1/work/tasks?${p.toString()}`);
     },
+    enabled: Boolean(user),
+  });
+
+  const { data: teamsData } = useQuery({
+    queryKey: ["teams-list", user?.account_id],
+    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/people/teams"),
+    enabled: Boolean(user),
+  });
+
+  const { data: attToday } = useQuery({
+    queryKey: ["attendance-today", user?.account_id],
+    queryFn: () => apiFetch<{ today_ist: string }>("/api/v1/attendance/days"),
     enabled: Boolean(user),
   });
 
@@ -102,9 +127,23 @@ export default function WorkPage() {
   });
 
   const { data: shiftsData } = useQuery({
-    queryKey: ["shifts", user?.account_id],
-    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/work/shifts"),
+    queryKey: ["shifts", user?.account_id, scheduleTeamFilter, scheduleDateFilter],
+    queryFn: () => {
+      const p = new URLSearchParams();
+      if (scheduleTeamFilter) p.set("team_id", scheduleTeamFilter);
+      if (scheduleDateFilter) {
+        p.set("date_from", scheduleDateFilter);
+        p.set("date_to", scheduleDateFilter);
+      }
+      return apiFetch<{ items: any[] }>(`/api/v1/work/shifts?${p.toString()}`);
+    },
     enabled: Boolean(user),
+  });
+
+  const { data: allShiftsData } = useQuery({
+    queryKey: ["shifts", user?.account_id, "all"],
+    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/work/shifts"),
+    enabled: Boolean(user) && tab === "schedule",
   });
 
   const { data: recData } = useQuery({
@@ -194,19 +233,29 @@ export default function WorkPage() {
         body: JSON.stringify({ active: arg.active }),
       }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["recurring-templates"] }),
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
+  });
+
+  const runRecurringNow = useMutation({
+    mutationFn: () => apiFetch<{ created_tasks: number; ist_date: string }>("/api/v1/integrations/jobs/run", { method: "POST" }),
+    onSuccess: (res) => {
+      setNotice(`Generated ${res.created_tasks} due recurring task(s) for ${res.ist_date}.`);
+      void qc.invalidateQueries({ queryKey: ["work-tasks"] });
+    },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
 
   const updateTask = useMutation({
-    mutationFn: (arg: { id: string; status?: string; owner_id?: string; expected_version: number }) =>
+    mutationFn: (arg: { id: string; status?: string; owner_id?: string | null; expected_version: number }) =>
       apiFetch(`/api/v1/work/tasks/${arg.id}`, {
         method: "PATCH",
         body: JSON.stringify({ status: arg.status, owner_id: arg.owner_id, expected_version: arg.expected_version }),
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["work-tasks"] });
-      void qc.invalidateQueries({ queryKey: ["task-detail", selectedTaskId] });
+      void qc.invalidateQueries({ queryKey: ["task-detail"] });
     },
-    onError: (e: Error) => setNotice(e.message),
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
 
   const addComment = useMutation({
@@ -214,8 +263,9 @@ export default function WorkPage() {
       apiFetch(`/api/v1/work/tasks/${id}/comments`, { method: "POST", body: JSON.stringify({ body: commentBody }) }),
     onSuccess: () => {
       setCommentBody("");
-      void qc.invalidateQueries({ queryKey: ["task-detail", selectedTaskId] });
+      void qc.invalidateQueries({ queryKey: ["task-detail"] });
     },
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
 
   const proposeSwap = useMutation({
@@ -225,11 +275,16 @@ export default function WorkPage() {
         body: JSON.stringify({ proposer_shift_id: swapProposerId, target_shift_id: swapTargetId }),
       }),
     onSuccess: () => {
+      setSwapProposerId("");
+      setSwapTargetId("");
       setNotice("Shift swap proposed to teammate.");
       void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
     },
-    onError: (e: Error) => setNotice(e.message),
+    onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
+
+  const todayIst = attToday?.today_ist || "2026-12-11";
+  const swapPool = allShiftsData?.items || shiftsData?.items || [];
 
   const tasks = tasksData?.items || [];
   const statuses = ["todo", "in_progress", "blocked", "done"] as const;
@@ -259,6 +314,14 @@ export default function WorkPage() {
         <div className="space-y-4">
           <Card className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
+              <Select aria-label="Filter by team" value={teamFilter} onChange={(e) => setTeamFilter(e.target.value)} className="w-40">
+                <option value="">All teams</option>
+                {(teamsData?.items || []).map((tm) => (
+                  <option key={tm.id} value={tm.id}>
+                    {tm.name}
+                  </option>
+                ))}
+              </Select>
               <Select aria-label="Filter by owner" value={ownerFilter} onChange={(e) => setOwnerFilter(e.target.value)} className="w-44">
                 <option value="">All owners</option>
                 <option value="unassigned">Unassigned</option>
@@ -350,6 +413,7 @@ export default function WorkPage() {
                         <Select
                           aria-label={`Status for ${t.title}`}
                           value={t.status}
+                          disabled={updateTask.isPending}
                           onChange={(e) => updateTask.mutate({ id: t.id, status: e.target.value, expected_version: t.version })}
                           className="w-32 text-xs py-1"
                         >
@@ -359,12 +423,13 @@ export default function WorkPage() {
                             </option>
                           ))}
                         </Select>
-                        {hasRole("manager", "hr") && (
+                        {canManage && (
                           <Select
                             aria-label={`Owner for ${t.title}`}
                             value={t.owner_id || ""}
+                            disabled={updateTask.isPending}
                             onChange={(e) =>
-                              updateTask.mutate({ id: t.id, owner_id: e.target.value, expected_version: t.version })
+                              updateTask.mutate({ id: t.id, owner_id: e.target.value || null, expected_version: t.version })
                             }
                             className="w-36 text-xs py-1"
                           >
@@ -446,13 +511,51 @@ export default function WorkPage() {
 
       {tab === "schedule" && (
         <div className="space-y-4">
+          <Card className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                aria-label="Filter schedule by team"
+                value={scheduleTeamFilter}
+                onChange={(e) => setScheduleTeamFilter(e.target.value)}
+                className="w-44 text-xs"
+              >
+                <option value="">All teams</option>
+                {(teamsData?.items || []).map((tm) => (
+                  <option key={tm.id} value={tm.id}>
+                    {tm.name}
+                  </option>
+                ))}
+              </Select>
+              <Input
+                aria-label="Filter schedule by date"
+                type="date"
+                value={scheduleDateFilter}
+                onChange={(e) => setScheduleDateFilter(e.target.value)}
+                className="w-40 text-xs"
+              />
+              {(scheduleTeamFilter || scheduleDateFilter) && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setScheduleTeamFilter("");
+                    setScheduleDateFilter("");
+                  }}
+                >
+                  Clear filters
+                </Button>
+              )}
+            </div>
+            <span className="text-xs text-slate-500">Showing {shiftsData?.items?.length ?? 0} shift(s)</span>
+          </Card>
+
           <Card className="space-y-3">
             <h2 className="text-sm font-semibold text-slate-900">Propose Shift Swap</h2>
             <div className="grid gap-2 sm:grid-cols-3">
               <Select aria-label="Your shift" value={swapProposerId} onChange={(e) => setSwapProposerId(e.target.value)}>
-                <option value="">Select your shift...</option>
-                {(shiftsData?.items || [])
-                  .filter((s) => s.employee_id === user?.employee_id)
+                <option value="">Select your future shift...</option>
+                {swapPool
+                  .filter((s) => s.employee_id === user?.employee_id && s.local_date > todayIst)
                   .map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.local_date} ({s.work_mode})
@@ -460,16 +563,16 @@ export default function WorkPage() {
                   ))}
               </Select>
               <Select aria-label="Teammate shift" value={swapTargetId} onChange={(e) => setSwapTargetId(e.target.value)}>
-                <option value="">Select teammate shift...</option>
-                {(shiftsData?.items || [])
-                  .filter((s) => s.employee_id !== user?.employee_id && s.team_id === user?.team_id)
+                <option value="">Select teammate future shift...</option>
+                {swapPool
+                  .filter((s) => s.employee_id !== user?.employee_id && s.team_id === user?.team_id && s.local_date > todayIst)
                   .map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.employee_name} — {s.local_date} ({s.work_mode})
                     </option>
                   ))}
               </Select>
-              <Button onClick={() => proposeSwap.mutate()} disabled={!swapProposerId || !swapTargetId}>
+              <Button onClick={() => proposeSwap.mutate()} disabled={!swapProposerId || !swapTargetId || proposeSwap.isPending}>
                 Propose swap
               </Button>
             </div>
@@ -621,7 +724,14 @@ export default function WorkPage() {
           )}
 
           <Card className="space-y-3">
-            <h2 className="text-sm font-semibold text-slate-900">Recurring Work Templates</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">Recurring Work Templates</h2>
+              {canManage && (
+                <Button size="sm" variant="outline" onClick={() => runRecurringNow.mutate()} disabled={runRecurringNow.isPending}>
+                  Generate due tasks now
+                </Button>
+              )}
+            </div>
             <div className="divide-y divide-slate-100 text-sm">
               {(recData?.items || []).map((r) => (
                 <div key={r.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
@@ -637,6 +747,7 @@ export default function WorkPage() {
                       <Button
                         size="sm"
                         variant="outline"
+                        disabled={toggleRecurring.isPending}
                         onClick={() => toggleRecurring.mutate({ id: r.id, active: !r.active })}
                       >
                         {r.active ? "Pause" : "Resume"}

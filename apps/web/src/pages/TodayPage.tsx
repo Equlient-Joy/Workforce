@@ -64,6 +64,7 @@ export default function TodayPage() {
       setMsg("Checked in for today.");
       void qc.invalidateQueries({ queryKey: ["attendance-today"] });
     },
+    onError: (e: ApiError) => setMsg(e.detail || e.message),
   });
 
   const clockOut = useMutation({
@@ -72,6 +73,7 @@ export default function TodayPage() {
       setMsg("Checked out for today.");
       void qc.invalidateQueries({ queryKey: ["attendance-today"] });
     },
+    onError: (e: ApiError) => setMsg(e.detail || e.message),
   });
 
   const submitCorrection = useMutation({
@@ -104,6 +106,8 @@ export default function TodayPage() {
     onSuccess: () => {
       setMsg("Leave request submitted for manager review.");
       void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
+      void qc.invalidateQueries({ queryKey: ["leave-balances"] });
+      void qc.invalidateQueries({ queryKey: ["my-leaves"] });
     },
     onError: (e: Error) => setMsg(e.message),
   });
@@ -347,9 +351,11 @@ export default function TodayPage() {
               Review pending attendance exceptions, bonus proposals, and finalize monthly pay runs.
             </p>
             <div className="flex gap-3 text-xs">
-              <Link to="/payroll" className="font-medium text-indigo-600 hover:underline">
-                Pay Run 2026-12 →
-              </Link>
+              {hasRole("finance") && (
+                <Link to="/payroll" className="font-medium text-indigo-600 hover:underline">
+                  Pay Run 2026-12 →
+                </Link>
+              )}
               <Link to="/people?tab=reviews" className="font-medium text-indigo-600 hover:underline">
                 Reviews →
               </Link>
