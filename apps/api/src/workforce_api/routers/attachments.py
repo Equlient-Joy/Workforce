@@ -11,11 +11,23 @@ router = APIRouter(prefix="/api/v1/attachments", tags=["attachments"])
 ALLOWED_MIME = {"application/pdf", "image/jpeg", "image/png"}
 
 
-def _get_r2(request: Request):
+def _get_storage(request: Request):
     env = request.scope.get("env")
-    if env is None or not hasattr(env, "FILES"):
-        raise HTTPException(status_code=500, detail="R2 binding unavailable")
-    return env.FILES, int(getattr(env, "MAX_ATTACHMENT_BYTES", 5_242_880))
+    if env is not None and getattr(env, "FILES", None) is not None:
+        max_bytes = int(getattr(env, "MAX_ATTACHMENT_BYTES", 5_242_880))
+        return ("r2", env.FILES, max_bytes)
+    if env is not None and getattr(env, "FILES_KV", None) is not None:
+        max_bytes = int(getattr(env, "MAX_ATTACHMENT_BYTES", 5_242_880))
+        return ("kv", env.FILES_KV, max_bytes)
+    raise HTTPException(status_code=500, detail="Attachment storage binding unavailable")
+
+
+def _to_bytes(val) -> bytes:
+    if isinstance(val, (bytes, bytearray)):
+        return bytes(val)
+    if hasattr(val, "to_py"):
+        return bytes(val.to_py())
+    return bytes(val)
 
 
 async def _read_r2_bytes(obj) -> bytes:
@@ -24,12 +36,36 @@ async def _read_r2_bytes(obj) -> bytes:
         return bytes(body)
     if hasattr(obj, "arrayBuffer"):
         buf = await obj.arrayBuffer()
-        if hasattr(buf, "to_py"):
-            return bytes(buf.to_py())
-        return bytes(buf)
+        return _to_bytes(buf)
     if hasattr(body, "read"):
         return await body.read()
-    return bytes(body)
+    return _to_bytes(body)
+
+
+async def _put_bytes(kind: str, store, key: str, data: bytes, content_type: str) -> None:
+    if kind == "r2":
+        await store.put(key, data, {"contentType": content_type})
+        return
+    try:
+        from pyodide.ffi import to_js
+
+        js_buf = to_js(data)
+        payload = js_buf.buffer if hasattr(js_buf, "buffer") else js_buf
+    except ImportError:
+        payload = data
+    await store.put(key, payload)
+
+
+async def _get_bytes(kind: str, store, key: str) -> bytes | None:
+    if kind == "r2":
+        obj = await store.get(key)
+        if not obj:
+            return None
+        return await _read_r2_bytes(obj)
+    val = await store.get(key, "arrayBuffer")
+    if val is None:
+        return None
+    return _to_bytes(val)
 
 
 @router.post("", status_code=201)
@@ -46,7 +82,7 @@ async def upload_attachment(
         raise HTTPException(status_code=415, detail="Only PDF, JPEG, and PNG files are allowed")
 
     data = await file.read()
-    r2, max_bytes = _get_r2(request)
+    kind, store, max_bytes = _get_storage(request)
     if len(data) == 0 or len(data) > max_bytes:
         raise HTTPException(status_code=413, detail=f"File size must be between 1 byte and {max_bytes} bytes")
 
@@ -63,7 +99,7 @@ async def upload_attachment(
         (att_id, actor.org_id, r2_key, safe_name, content_type, len(data), owner_type, owner_id, actor.account_id, now_iso),
     )
 
-    await r2.put(r2_key, data, {"contentType": content_type})
+    await _put_bytes(kind, store, r2_key, data, content_type)
     await db.batch([
         db.prepare("UPDATE attachments SET status = 'ready' WHERE id = ?", (att_id,)),
         build_audit_stmt(
@@ -104,12 +140,11 @@ async def download_attachment(
     if not allowed:
         raise HTTPException(status_code=403, detail="Not authorized to access this attachment")
 
-    r2, _ = _get_r2(request)
-    obj = await r2.get(att["r2_key"])
-    if not obj:
+    kind, store, _ = _get_storage(request)
+    raw = await _get_bytes(kind, store, att["r2_key"])
+    if raw is None:
         raise HTTPException(status_code=404, detail="Attachment bytes missing from storage")
 
-    raw = await _read_r2_bytes(obj)
     return Response(
         content=raw,
         media_type=att["content_type"],

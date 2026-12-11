@@ -90,3 +90,28 @@ async def test_offboarding_shows_active_loans_and_policy_ack(client):
     mat = await client.get("/api/v1/policies/versions/pv_2/acknowledgements")
     aarav_row = next(r for r in mat.json()["items"] if r["employee_id"] == "emp_aarav")
     assert aarav_row["acknowledged_at"] is not None
+
+
+@pytest.mark.anyio
+async def test_kv_fallback_attachment_upload_and_download(client, env):
+    env.FILES = None
+    emp_csrf = await login_as(client, "employee@workforce.demo")
+    emp_headers = {"X-CSRF-Token": emp_csrf, "Origin": "http://testserver"}
+
+    # Seeded KV fixture downloads cleanly without R2
+    seeded = await client.get("/api/v1/attachments/att_policy_v2")
+    assert seeded.status_code == 200
+    assert seeded.content.startswith(b"%PDF-1.4")
+
+    # Upload & download new PDF via KV
+    up = await client.post(
+        "/api/v1/attachments",
+        files={"file": ("receipt.pdf", b"%PDF-1.4\ntest", "application/pdf")},
+        data={"owner_type": "expense", "owner_id": "pending"},
+        headers=emp_headers,
+    )
+    assert up.status_code == 201
+    att_id = up.json()["id"]
+    dl = await client.get(f"/api/v1/attachments/{att_id}")
+    assert dl.status_code == 200
+    assert dl.content == b"%PDF-1.4\ntest"

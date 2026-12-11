@@ -19,12 +19,13 @@ FIXTURES = [
 
 def main() -> None:
     mode = "--remote" if "--remote" in sys.argv else "--local"
+    use_r2 = "--r2" in sys.argv
     with tempfile.TemporaryDirectory() as tmp:
         for key, payload, content_type in FIXTURES:
             path = pathlib.Path(tmp) / pathlib.Path(key).name
             path.write_bytes(payload)
-            subprocess.run(
-                [
+            if use_r2:
+                cmd = [
                     "uv",
                     "run",
                     "pywrangler",
@@ -37,9 +38,23 @@ def main() -> None:
                     "--content-type",
                     content_type,
                     mode,
-                ],
-                check=True,
-            )
+                ]
+            else:
+                cmd = [
+                    "uv",
+                    "run",
+                    "pywrangler",
+                    "kv",
+                    "key",
+                    "put",
+                    key,
+                    "--path",
+                    str(path),
+                    "--binding",
+                    "FILES_KV",
+                    mode,
+                ]
+            subprocess.run(cmd, check=True)
 
 
 if __name__ == "__main__":

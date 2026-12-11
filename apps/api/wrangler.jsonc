@@ -16,14 +16,14 @@
     {
       "binding": "DB",
       "database_name": "workforce-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "86e6d16d-66d9-4001-8274-b681bd2fdf7b",
       "migrations_dir": "migrations"
     }
   ],
-  "r2_buckets": [
+  "kv_namespaces": [
     {
-      "binding": "FILES",
-      "bucket_name": "workforce-files"
+      "binding": "FILES_KV",
+      "id": "345f26c0e29d440a8f42308db3b990cd"
     }
   ],
   "triggers": {

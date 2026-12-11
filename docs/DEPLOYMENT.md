@@ -45,13 +45,13 @@ uv run pytest -v
 ```
 
 ## Remote Cloudflare Provisioning & Deployment
-1. Create D1 & R2 and update `database_id` in `apps/api/wrangler.jsonc`:
+1. Create D1 & KV (free-tier friendly; no R2 required) and update `database_id` / `id` in `apps/api/wrangler.jsonc`:
    ```bash
    cd apps/api
    uv run pywrangler d1 create workforce-db
-   uv run pywrangler r2 bucket create workforce-files
+   uv run pywrangler kv namespace create FILES_KV --binding FILES_KV
    ```
-2. Apply remote migrations & seed R2:
+2. Apply remote migrations & seed remote KV fixtures:
    ```bash
    cd apps/api
    uv run pywrangler d1 migrations apply workforce-db --remote

@@ -97,10 +97,30 @@ class FakeR2Bucket:
         self._store.pop(key, None)
 
 
+class FakeKVNamespace:
+    def __init__(self):
+        self._store: dict[str, bytes] = {
+            "seed/policy-handbook-v2.pdf": b"%PDF-1.4\n%%EOF\n",
+            "seed/receipt-taxi.png": b"\x89PNG\r\n\x1a\n",
+        }
+
+    async def put(self, key: str, value: bytes) -> None:
+        self._store[key] = bytes(value)
+
+    async def get(self, key: str, type: str = "text") -> bytes | str | None:
+        raw = self._store.get(key)
+        if raw is None:
+            return None
+        if type == "arrayBuffer":
+            return raw
+        return raw.decode("utf-8", errors="replace")
+
+
 class FakeEnv:
     def __init__(self, db: FakeD1Database, files: FakeR2Bucket):
         self.DB = db
         self.FILES = files
+        self.FILES_KV = FakeKVNamespace()
         self.APP_ENV = "test"
         self.BUSINESS_TIMEZONE = "Asia/Kolkata"
         self.INTEGRATION_MODE = "preview"
