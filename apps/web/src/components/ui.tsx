@@ -1,96 +1,109 @@
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from "react";
+import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from "react";
 import { clsx } from "clsx";
+import { AlertCircle, Inbox, Layers3, LoaderCircle } from "lucide-react";
 
-export function Button({
-  variant = "primary",
-  size = "md",
-  className,
-  ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
+export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "outline" | "danger" | "ghost";
   size?: "sm" | "md";
-}) {
-  const base =
-    "inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-50 disabled:pointer-events-none cursor-pointer";
-  const variants = {
-    primary: "bg-indigo-600 text-white hover:bg-indigo-700",
-    secondary: "bg-slate-900 text-white hover:bg-slate-800",
-    outline: "border border-slate-300 bg-white text-slate-800 hover:bg-slate-50",
-    danger: "bg-rose-600 text-white hover:bg-rose-700",
-    ghost: "text-slate-700 hover:bg-slate-100",
-  };
-  const sizes = {
-    sm: "px-2.5 py-1.5 text-xs",
-    md: "px-3.5 py-2 text-sm",
-  };
-  return <button className={clsx(base, variants[variant], sizes[size], className)} {...props} />;
-}
+}>(function Button({ variant = "primary", size = "md", className, ...props }, ref) {
+  return <button ref={ref} className={clsx("ui-button", "ui-button--" + variant, "ui-button--" + size, className)} {...props} />;
+});
 
 export function Card({ children, className }: { children: ReactNode; className?: string }) {
+  return <div className={clsx("ui-card", className)}>{children}</div>;
+}
+
+type Tone = "slate" | "indigo" | "green" | "amber" | "rose";
+
+export function Badge({ children, tone = "slate" }: { children: ReactNode; tone?: Tone }) {
+  return <span className={"ui-badge ui-badge--" + tone}>{children}</span>;
+}
+
+export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
+  return <input className={clsx("ui-field", className)} {...props} />;
+}
+
+export function Select({ className, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+  return <select className={clsx("ui-field", className)} {...props} />;
+}
+
+export function PageHeader({ title, description, actions }: {
+  title: string;
+  description?: ReactNode;
+  actions?: ReactNode;
+}) {
   return (
-    <div className={clsx("rounded-lg border border-slate-200 bg-white p-4 shadow-xs", className)}>
-      {children}
-    </div>
+    <header className="page-header">
+      <div className="min-w-0">
+        <h1>{title}</h1>
+        {description && <p>{description}</p>}
+      </div>
+      {actions && <div className="page-header-actions">{actions}</div>}
+    </header>
   );
 }
 
-export function Badge({
-  children,
-  tone = "slate",
-}: {
-  children: ReactNode;
-  tone?: "slate" | "indigo" | "green" | "amber" | "rose";
+export function Avatar({ name, size = "md", variant = "teal" }: {
+  name: string;
+  size?: "sm" | "md" | "lg";
+  variant?: "teal" | "warm";
 }) {
-  const tones = {
-    slate: "bg-slate-100 text-slate-700",
-    indigo: "bg-indigo-50 text-indigo-700",
-    green: "bg-emerald-50 text-emerald-700",
-    amber: "bg-amber-50 text-amber-800",
-    rose: "bg-rose-50 text-rose-700",
-  };
+  const initials = name.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join("");
+  return <span aria-hidden="true" className={clsx("avatar", "avatar--" + size, "avatar--" + variant)}>{initials || "W"}</span>;
+}
+
+export function Brand({ className }: { className?: string }) {
   return (
-    <span className={clsx("inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium", tones[tone])}>
-      {children}
+    <span className={clsx("brand", className)}>
+      <span className="brand-mark"><Layers3 size={21} aria-hidden /></span>
+      <span className="brand-word">Workforce</span>
     </span>
   );
 }
 
-export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
+export function ViewTabs<T extends string>({ label, options, value, onChange, className }: {
+  label: string;
+  options: ReadonlyArray<{ value: T; label: string }>;
+  value: T;
+  onChange: (value: T) => void;
+  className?: string;
+}) {
   return (
-    <input
-      className={clsx(
-        "w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500",
-        className
-      )}
-      {...props}
-    />
+    <div role="group" aria-label={label} className={clsx("view-tabs", className)}>
+      {options.map((option) => (
+        <button key={option.value} type="button" aria-pressed={option.value === value} onClick={() => onChange(option.value)}>
+          {option.label}
+        </button>
+      ))}
+    </div>
   );
 }
 
-export function Select({ className, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+export function LoadingState({ label = "Loading…" }: { label?: string }) {
+  return <p role="status" className="loading-state"><LoaderCircle className="animate-spin" size={17} aria-hidden />{label}</p>;
+}
+
+export function EmptyState({ title, description }: { title: string; description?: string }) {
+  return <div className="empty-state"><Inbox size={22} aria-hidden /><p>{title}</p>{description && <span>{description}</span>}</div>;
+}
+
+export function ErrorState({ title = "Couldn’t load this view.", onRetry }: { title?: string; onRetry?: () => void }) {
   return (
-    <select
-      className={clsx(
-        "w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500",
-        className
-      )}
-      {...props}
-    />
+    <div className="error-state">
+      <p role="alert"><AlertCircle size={16} aria-hidden />{title}</p>
+      {onRetry && <Button type="button" variant="outline" size="sm" onClick={onRetry}>Retry</Button>}
+    </div>
   );
 }
 
-export function statusTone(status: string): "slate" | "indigo" | "green" | "amber" | "rose" {
-  if (["approved", "done", "complete", "finalized", "published", "resolved", "returned", "ready", "sent"].includes(status)) {
-    return "green";
-  }
-  if (["pending", "awaiting_manager", "in_progress", "draft", "open", "submitted", "previewed"].includes(status)) {
-    return "amber";
-  }
-  if (["rejected", "blocked", "missing", "failed", "archived", "cancelled"].includes(status)) {
-    return "rose";
-  }
-  if (["issued", "corrected"].includes(status)) {
-    return "indigo";
-  }
+export function statusTone(status: string): Tone {
+  if (["approved", "done", "complete", "finalized", "published", "resolved", "returned", "ready", "sent"].includes(status)) return "green";
+  if (["pending", "awaiting_manager", "in_progress", "draft", "open", "submitted", "previewed"].includes(status)) return "amber";
+  if (["rejected", "blocked", "missing", "failed", "archived", "cancelled"].includes(status)) return "rose";
+  if (["issued", "corrected"].includes(status)) return "indigo";
   return "slate";
+}
+
+export function humanize(value: string) {
+  return value.replace(/_/g, " ").replace(/^./, (initial) => initial.toUpperCase());
 }

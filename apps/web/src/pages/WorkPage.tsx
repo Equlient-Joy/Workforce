@@ -1,30 +1,49 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowUpRight, ClipboardList, Plus, Search } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { Badge, Button, Card, Input, Select, statusTone } from "@/components/ui";
+import { useRecordSelection } from "@/lib/useRecordSelection";
+import { Sheet } from "@/components/DetailPanel";
+import { TaskPanel, taskStatuses, type WorkTask, useUpdateTask } from "@/components/RecordPanels";
+import { Badge, Button, Card, EmptyState, ErrorState, humanize, Input, LoadingState, PageHeader, Select, statusTone, ViewTabs } from "@/components/ui";
+
+const workViews = [
+  { value: "tasks", label: "Tasks" },
+  { value: "schedule", label: "Schedule" },
+  { value: "recurring", label: "Recurring work" },
+] as const;
+
+const taskViews = [{ value: "list", label: "List" }, { value: "board", label: "Board" }] as const;
 
 export default function WorkPage() {
   const { user, hasRole } = useAuth();
   const qc = useQueryClient();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { selected: selectedTaskId, select: selectTask } = useRecordSelection("task");
   const canManage = hasRole("manager", "hr", "org_admin");
 
-  const [tab, setTab] = useState<"tasks" | "schedule" | "recurring">("tasks");
+  const tab = selectedTaskId ? "tasks" : workViews.find((view) => view.value === searchParams.get("tab"))?.value ?? "tasks";
+  function setTab(value: typeof tab) {
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", value);
+    next.delete("task");
+    setSearchParams(next, { replace: Boolean(selectedTaskId), preventScrollReset: true });
+  }
   const [viewMode, setViewMode] = useState<"list" | "board">("list");
   const [ownerFilter, setOwnerFilter] = useState("");
   const [overdueOnly, setOverdueOnly] = useState(false);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
 
   // Task creation fields
   const [newTitle, setNewTitle] = useState("");
   const [newDue, setNewDue] = useState("2026-12-19");
   const [newProjectId, setNewProjectId] = useState("");
   const [newPriority, setNewPriority] = useState("medium");
-  const [newOwnerId, setNewOwnerId] = useState("");
+  const [newOwnerId, setNewOwnerId] = useState<string | null>(null);
 
-  const [commentBody, setCommentBody] = useState("");
   const [swapProposerId, setSwapProposerId] = useState("");
   const [swapTargetId, setSwapTargetId] = useState("");
 
@@ -46,27 +65,15 @@ export default function WorkPage() {
 
   const [notice, setNotice] = useState("");
 
-  useEffect(() => {
-    const paramTab = searchParams.get("tab");
-    if (paramTab === "schedule" || paramTab === "recurring" || paramTab === "tasks") {
-      setTab(paramTab);
-    }
-    const paramTask = searchParams.get("task");
-    if (paramTask) {
-      setTab("tasks");
-      setSelectedTaskId(paramTask);
-    }
-  }, [searchParams]);
-
-  const { data: tasksData } = useQuery({
+  const taskQuery = useQuery({
     queryKey: ["work-tasks", user?.account_id, ownerFilter, overdueOnly],
     queryFn: () => {
       const p = new URLSearchParams();
       if (ownerFilter) p.set("owner_id", ownerFilter);
       if (overdueOnly) p.set("overdue", "true");
-      return apiFetch<{ items: any[] }>(`/api/v1/work/tasks?${p.toString()}`);
+      return apiFetch<{ items: WorkTask[] }>("/api/v1/work/tasks?" + p.toString());
     },
-    enabled: Boolean(user),
+    enabled: Boolean(user) && tab === "tasks",
   });
 
   const { data: emps } = useQuery({
@@ -89,28 +96,18 @@ export default function WorkPage() {
     }
   }, [projectsData, newProjectId, recProjectId]);
 
-  useEffect(() => {
-    if (user?.employee_id && !newOwnerId) {
-      setNewOwnerId(user.employee_id);
-    }
-  }, [user?.employee_id, newOwnerId]);
+  const ownerValue = newOwnerId ?? user?.employee_id ?? "";
 
-  const { data: taskDetail } = useQuery({
-    queryKey: ["task-detail", user?.account_id, selectedTaskId],
-    queryFn: () => apiFetch<any>(`/api/v1/work/tasks/${selectedTaskId}`),
-    enabled: Boolean(user) && Boolean(selectedTaskId),
-  });
-
-  const { data: shiftsData } = useQuery({
+  const shifts = useQuery({
     queryKey: ["shifts", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/work/shifts"),
-    enabled: Boolean(user),
+    enabled: Boolean(user) && tab === "schedule",
   });
 
-  const { data: recData } = useQuery({
+  const recurring = useQuery({
     queryKey: ["recurring-templates", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/work/recurring-templates"),
-    enabled: Boolean(user),
+    enabled: Boolean(user) && tab === "recurring",
   });
 
   const createTask = useMutation({
@@ -122,18 +119,17 @@ export default function WorkPage() {
           project_id: newProjectId || "proj_platform",
           team_id: proj?.team_id || user?.team_id || "team_eng",
           title: newTitle,
-          owner_id: newOwnerId || null,
+          owner_id: ownerValue || null,
           priority: newPriority,
           due_date: newDue,
         }),
       });
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       setNewTitle("");
       setNotice("Task created.");
-      void qc.invalidateQueries({ queryKey: ["work-tasks"] });
+      await Promise.all([qc.invalidateQueries({ queryKey: ["work-tasks"] }), qc.invalidateQueries({ queryKey: ["my-tasks"] })]);
     },
-    onError: (e: ApiError) => setNotice(e.detail || e.message),
   });
 
   const updateShift = useMutation({
@@ -196,27 +192,7 @@ export default function WorkPage() {
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["recurring-templates"] }),
   });
 
-  const updateTask = useMutation({
-    mutationFn: (arg: { id: string; status?: string; owner_id?: string; expected_version: number }) =>
-      apiFetch(`/api/v1/work/tasks/${arg.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status: arg.status, owner_id: arg.owner_id, expected_version: arg.expected_version }),
-      }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["work-tasks"] });
-      void qc.invalidateQueries({ queryKey: ["task-detail", selectedTaskId] });
-    },
-    onError: (e: Error) => setNotice(e.message),
-  });
-
-  const addComment = useMutation({
-    mutationFn: (id: string) =>
-      apiFetch(`/api/v1/work/tasks/${id}/comments`, { method: "POST", body: JSON.stringify({ body: commentBody }) }),
-    onSuccess: () => {
-      setCommentBody("");
-      void qc.invalidateQueries({ queryKey: ["task-detail", selectedTaskId] });
-    },
-  });
+  const updateTask = useUpdateTask();
 
   const proposeSwap = useMutation({
     mutationFn: () =>
@@ -231,227 +207,118 @@ export default function WorkPage() {
     onError: (e: Error) => setNotice(e.message),
   });
 
-  const tasks = tasksData?.items || [];
-  const statuses = ["todo", "in_progress", "blocked", "done"] as const;
+  const needle = search.trim().toLowerCase();
+  const tasks = taskQuery.data?.items.filter((task) => (!statusFilter || task.status === statusFilter) &&
+    (!needle || [task.title, task.owner_name].some((value) => value?.toLowerCase().includes(needle)))) ?? [];
+
+  function taskRow(task: WorkTask, board = false) {
+    return (
+      <button type="button" id={"work-" + task.id} className={board ? "board-task" : "record-row"} aria-expanded={selectedTaskId === task.id} onClick={() => selectTask(task.id)}>
+        {!board && <span className="tile-icon"><ClipboardList size={17} aria-hidden /></span>}
+        <span className="record-copy"><strong>{task.title}</strong><small>{task.owner_name || "Unassigned"}{task.due_date && " · Due " + task.due_date}{task.priority && " · " + humanize(task.priority) + " priority"}</small></span>
+        {!board && <Badge tone={statusTone(task.status)}>{humanize(task.status)}</Badge>}
+        <ArrowUpRight size={16} aria-hidden className="row-arrow" />
+      </button>
+    );
+  }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-xl font-semibold text-slate-900">Work & Schedules</h1>
-        <div className="flex gap-1 rounded-lg bg-slate-200/70 p-1 text-xs font-medium">
-          {(["tasks", "schedule", "recurring"] as const).map((t) => (
-            <button
-              key={t}
-              onClick={() => setTab(t)}
-              className={`rounded-md px-3 py-1.5 capitalize cursor-pointer ${
-                tab === t ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
-              }`}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {notice && <div className="rounded-md bg-indigo-50 px-3 py-2 text-xs text-indigo-800">{notice}</div>}
-
-      {tab === "tasks" && (
-        <div className="space-y-4">
-          <Card className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <Select aria-label="Filter by owner" value={ownerFilter} onChange={(e) => setOwnerFilter(e.target.value)} className="w-44">
-                <option value="">All owners</option>
-                <option value="unassigned">Unassigned</option>
-                {(emps?.items || []).map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.full_name}
-                  </option>
-                ))}
-              </Select>
-              <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
-                <input type="checkbox" checked={overdueOnly} onChange={(e) => setOverdueOnly(e.target.checked)} />
-                Overdue only
-              </label>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button size="sm" variant={viewMode === "list" ? "primary" : "outline"} onClick={() => setViewMode("list")}>
-                List
-              </Button>
-              <Button size="sm" variant={viewMode === "board" ? "primary" : "outline"} onClick={() => setViewMode("board")}>
-                Board
-              </Button>
-            </div>
-          </Card>
-
-          <Card className="flex flex-wrap items-center gap-2">
-            <Input
-              placeholder="New task title..."
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-              className="flex-1 min-w-48"
-            />
-            <Select aria-label="Task project" value={newProjectId} onChange={(e) => setNewProjectId(e.target.value)} className="w-40">
-              {(projectsData?.items || []).map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </Select>
-            <Select aria-label="Task priority" value={newPriority} onChange={(e) => setNewPriority(e.target.value)} className="w-28">
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-              <option value="urgent">urgent</option>
-            </Select>
-            <Select aria-label="Task assignee" value={newOwnerId} onChange={(e) => setNewOwnerId(e.target.value)} className="w-40">
+    <div className="page-flow">
+      <PageHeader title="Work" description="Track tasks, coordinate shifts, and schedule recurring work." actions={tab === "tasks" && (
+        <Sheet title="New task" trigger={<Button type="button" onClick={() => createTask.reset()}><Plus size={17} aria-hidden /> New task</Button>}>
+          {(close) => <form className="stacked-form" onSubmit={(event) => {
+            event.preventDefault();
+            if (newTitle.trim()) createTask.mutate(undefined, { onSuccess: close });
+          }}>
+            <label>Title<Input required value={newTitle} onChange={(event) => setNewTitle(event.target.value)} /></label>
+            <label>Project<Select required value={newProjectId} onChange={(event) => setNewProjectId(event.target.value)}>
+              {(projectsData?.items ?? []).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+            </Select></label>
+            <label>Priority<Select value={newPriority} onChange={(event) => setNewPriority(event.target.value)}>
+              {["low", "medium", "high", "urgent"].map((priority) => <option key={priority} value={priority}>{humanize(priority)}</option>)}
+            </Select></label>
+            <label>Assignee<Select value={ownerValue} onChange={(event) => setNewOwnerId(event.target.value)}>
               <option value="">Unassigned</option>
-              {(emps?.items || []).map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.full_name}
-                </option>
-              ))}
-            </Select>
-            <Input aria-label="Task due date" type="date" value={newDue} onChange={(e) => setNewDue(e.target.value)} className="w-40" />
-            <Button size="sm" onClick={() => createTask.mutate()} disabled={!newTitle.trim() || createTask.isPending}>
-              Add task
-            </Button>
-          </Card>
+              {(emps?.items ?? []).map((employee) => <option key={employee.id} value={employee.id}>{employee.full_name}</option>)}
+            </Select></label>
+            <label>Due date<Input required type="date" value={newDue} onChange={(event) => setNewDue(event.target.value)} /></label>
+            {createTask.isError && <ErrorState title={createTask.error.message} />}
+            <Button type="submit" className="justify-self-start" disabled={!newTitle.trim() || !newProjectId || createTask.isPending}>Add task</Button>
+          </form>}
+        </Sheet>
+      )} />
 
-          {viewMode === "list" ? (
-            <Card className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                    <th className="py-2 pr-3">Task</th>
-                    <th className="py-2 pr-3">Owner</th>
-                    <th className="py-2 pr-3">Priority</th>
-                    <th className="py-2 pr-3">Due</th>
-                    <th className="py-2 pr-3">Status</th>
-                    <th className="py-2">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {tasks.map((t) => (
-                    <tr key={t.id} className="hover:bg-slate-50">
-                      <td className="py-2 pr-3 font-medium text-slate-900">
-                        <button onClick={() => setSelectedTaskId(t.id)} className="text-left hover:underline cursor-pointer">
-                          {t.title}
-                        </button>
-                      </td>
-                      <td className="py-2 pr-3 text-xs text-slate-600">{t.owner_name || "Unassigned"}</td>
-                      <td className="py-2 pr-3">
-                        <Badge tone={t.priority === "urgent" ? "rose" : "slate"}>{t.priority}</Badge>
-                      </td>
-                      <td className="py-2 pr-3 text-xs text-slate-600">{t.due_date}</td>
-                      <td className="py-2 pr-3">
-                        <Badge tone={statusTone(t.status)}>{t.status}</Badge>
-                      </td>
-                      <td className="py-2 flex items-center gap-1">
-                        <Select
-                          aria-label={`Status for ${t.title}`}
-                          value={t.status}
-                          onChange={(e) => updateTask.mutate({ id: t.id, status: e.target.value, expected_version: t.version })}
-                          className="w-32 text-xs py-1"
-                        >
-                          {statuses.map((s) => (
-                            <option key={s} value={s}>
-                              {s}
-                            </option>
-                          ))}
-                        </Select>
-                        {hasRole("manager", "hr") && (
-                          <Select
-                            aria-label={`Owner for ${t.title}`}
-                            value={t.owner_id || ""}
-                            onChange={(e) =>
-                              updateTask.mutate({ id: t.id, owner_id: e.target.value, expected_version: t.version })
-                            }
-                            className="w-36 text-xs py-1"
-                          >
-                            <option value="">Unassigned</option>
-                            {(emps?.items || []).map((emp) => (
-                              <option key={emp.id} value={emp.id}>
-                                {emp.full_name}
-                              </option>
-                            ))}
-                          </Select>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </Card>
-          ) : (
-            <div className="grid gap-4 md:grid-cols-4">
-              {statuses.map((st) => (
-                <Card key={st} className="space-y-2 bg-slate-100/70">
-                  <div className="text-xs font-semibold uppercase text-slate-600">{st.replace("_", " ")}</div>
-                  {tasks
-                    .filter((t) => t.status === st)
-                    .map((t) => (
-                      <div
-                        key={t.id}
-                        onClick={() => setSelectedTaskId(t.id)}
-                        className="rounded-md border border-slate-200 bg-white p-2.5 shadow-2xs cursor-pointer hover:border-indigo-400"
-                      >
-                        <div className="text-xs font-medium text-slate-900">{t.title}</div>
-                        <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
-                          <span>{t.owner_name || "Unassigned"}</span>
-                          <span>{t.due_date}</span>
-                        </div>
-                      </div>
-                    ))}
-                </Card>
-              ))}
-            </div>
-          )}
-
-          {taskDetail && (
-            <Card className="space-y-3 border-indigo-200">
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-semibold text-slate-900">{taskDetail.title}</h3>
-                <Button size="sm" variant="ghost" onClick={() => setSelectedTaskId(null)}>
-                  Close
-                </Button>
+      <ViewTabs label="Work sections" options={workViews} value={tab} onChange={setTab} />
+      {notice && <p role="status" className="form-note">{notice}</p>}
+      {tab === "tasks" && (
+        <div className={selectedTaskId ? "list-detail has-detail" : "list-detail"}>
+          <div className="grid gap-3 min-w-0">
+            <Card className="toolbar">
+              <h2 id="work-list" tabIndex={-1}>Tasks {taskQuery.data && <span className="count">{tasks.length}</span>}</h2>
+              <ViewTabs label="Task layout" options={taskViews} value={viewMode} onChange={setViewMode} />
+              <div className="filter-row">
+                <label className="search-field"><Search size={17} aria-hidden /><Input aria-label="Search tasks" type="search" placeholder="Search tasks" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+                <Select aria-label="Filter by owner" value={ownerFilter} onChange={(event) => setOwnerFilter(event.target.value)}>
+                  <option value="">All owners</option>
+                  <option value="unassigned">Unassigned</option>
+                  {(emps?.items ?? []).map((employee) => <option key={employee.id} value={employee.id}>{employee.full_name}</option>)}
+                </Select>
+                <Select aria-label="Filter by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+                  <option value="">All statuses</option>
+                  {taskStatuses.map((status) => <option key={status} value={status}>{humanize(status)}</option>)}
+                </Select>
+                <label className="check-label"><input type="checkbox" checked={overdueOnly} onChange={(event) => setOverdueOnly(event.target.checked)} /> Overdue only</label>
               </div>
-              <p className="text-xs text-slate-600">{taskDetail.description || "No description."}</p>
-              <div className="space-y-2 border-t border-slate-100 pt-2">
-                <div className="text-xs font-semibold text-slate-700">Comments (@mention with @emp_diya)</div>
-                {(taskDetail.comments || []).map((c: any) => (
-                  <div key={c.id} className="rounded bg-slate-50 p-2 text-xs">
-                    <span className="font-medium text-slate-900">{c.author_name}: </span>
-                    <span className="text-slate-700">{c.body}</span>
+            </Card>
+            {taskQuery.isPending && <Card><LoadingState label="Loading tasks…" /></Card>}
+            {taskQuery.isError && <Card><ErrorState title={taskQuery.error.message} onRetry={() => void taskQuery.refetch()} /></Card>}
+            {updateTask.isError && <Card><ErrorState title={updateTask.error.message} /></Card>}
+            {taskQuery.isSuccess && !tasks.length && <Card><EmptyState title="No matching tasks" description="Try a different search or filter." /></Card>}
+            {viewMode === "list" && tasks.length > 0 && <Card className="list-card">
+              <ul className="record-list">
+                {tasks.map((task) => <li key={task.id}>
+                  <div className="record-with-controls">
+                    {taskRow(task)}
+                    {canManage && (task.team_id === user?.team_id || hasRole("hr", "org_admin")) && <Select
+                      aria-label={"Reassign " + task.title}
+                      className="reassign-control"
+                      value={task.owner_id ?? ""}
+                      disabled={updateTask.isPending}
+                      onChange={(event) => updateTask.mutate({ id: task.id, owner_id: event.target.value, expected_version: task.version })}
+                    >
+                      <option value="" disabled>Unassigned</option>
+                      {(emps?.items ?? []).map((employee) => <option key={employee.id} value={employee.id}>{employee.full_name}</option>)}
+                    </Select>}
                   </div>
-                ))}
-                <div className="flex gap-2">
-                  <Input
-                    placeholder="Add comment or @emp_diya..."
-                    value={commentBody}
-                    onChange={(e) => setCommentBody(e.target.value)}
-                  />
-                  <Button
-                    size="sm"
-                    onClick={() => addComment.mutate(taskDetail.id)}
-                    disabled={!commentBody.trim() || addComment.isPending}
-                  >
-                    Post
-                  </Button>
-                </div>
-              </div>
-            </Card>
-          )}
+                </li>)}
+              </ul>
+            </Card>}
+            {viewMode === "board" && tasks.length > 0 && <div className="task-board">
+              {(statusFilter ? [statusFilter] : taskStatuses).map((status) => {
+                const matches = tasks.filter((task) => task.status === status);
+                return <section className="board-lane" key={status} aria-label={humanize(status)}>
+                  <h3><Badge tone={statusTone(status)}>{humanize(status)}</Badge><span className="count">{matches.length}</span></h3>
+                  {matches.map((task) => <div key={task.id}>{taskRow(task, true)}</div>)}
+                  {!matches.length && <p>No tasks</p>}
+                </section>;
+              })}
+            </div>}
+          </div>
+          {selectedTaskId && <TaskPanel key={selectedTaskId} id={selectedTaskId} onClose={() => selectTask("")} returnFocusId={"work-" + selectedTaskId} fallbackFocusId="work-list" />}
         </div>
       )}
 
       {tab === "schedule" && (
-        <div className="space-y-4">
+        <div className="page-flow">
+          {shifts.isPending && <Card><LoadingState label="Loading schedule…" /></Card>}
+          {shifts.isError && <Card><ErrorState title={shifts.error.message} onRetry={() => void shifts.refetch()} /></Card>}
+          {shifts.data?.items.length === 0 && <Card><EmptyState title="No shifts scheduled" /></Card>}
           <Card className="space-y-3">
-            <h2 className="text-sm font-semibold text-slate-900">Propose Shift Swap</h2>
+            <h2 className="section-heading">Propose a shift swap</h2>
             <div className="grid gap-2 sm:grid-cols-3">
               <Select aria-label="Your shift" value={swapProposerId} onChange={(e) => setSwapProposerId(e.target.value)}>
                 <option value="">Select your shift...</option>
-                {(shiftsData?.items || [])
+                {(shifts.data?.items || [])
                   .filter((s) => s.employee_id === user?.employee_id)
                   .map((s) => (
                     <option key={s.id} value={s.id}>
@@ -461,7 +328,7 @@ export default function WorkPage() {
               </Select>
               <Select aria-label="Teammate shift" value={swapTargetId} onChange={(e) => setSwapTargetId(e.target.value)}>
                 <option value="">Select teammate shift...</option>
-                {(shiftsData?.items || [])
+                {(shifts.data?.items || [])
                   .filter((s) => s.employee_id !== user?.employee_id && s.team_id === user?.team_id)
                   .map((s) => (
                     <option key={s.id} value={s.id}>
@@ -488,7 +355,7 @@ export default function WorkPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {(shiftsData?.items || []).map((s) => (
+                {(shifts.data?.items || []).map((s) => (
                   <tr key={s.id}>
                     <td className="py-2 pr-4 text-xs font-medium">
                       {editingShiftId === s.id ? (
@@ -557,10 +424,12 @@ export default function WorkPage() {
       )}
 
       {tab === "recurring" && (
-        <div className="space-y-4">
+        <div className="page-flow">
+          {recurring.isPending && <Card><LoadingState label="Loading recurring work…" /></Card>}
+          {recurring.isError && <Card><ErrorState title={recurring.error.message} onRetry={() => void recurring.refetch()} /></Card>}
           {canManage && (
             <Card className="space-y-3">
-              <h2 className="text-sm font-semibold text-slate-900">Create Recurring Work Template</h2>
+              <h2 className="section-heading">Create a recurring template</h2>
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
                 <Input
                   aria-label="Template title"
@@ -621,9 +490,10 @@ export default function WorkPage() {
           )}
 
           <Card className="space-y-3">
-            <h2 className="text-sm font-semibold text-slate-900">Recurring Work Templates</h2>
+            <h2 className="section-heading">Recurring work templates</h2>
+            {recurring.data?.items.length === 0 && <EmptyState title="No recurring templates" />}
             <div className="divide-y divide-slate-100 text-sm">
-              {(recData?.items || []).map((r) => (
+              {(recurring.data?.items || []).map((r) => (
                 <div key={r.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="font-medium text-slate-900">{r.title}</div>

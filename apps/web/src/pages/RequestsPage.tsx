@@ -1,588 +1,350 @@
-import { useEffect, useState, type ChangeEvent } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiFetch, ApiError } from "@/lib/api";
+import { ArrowUpRight, Boxes, Headphones, Inbox, Plus, Receipt } from "lucide-react";
+import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { Badge, Button, Card, Input, Select, statusTone } from "@/components/ui";
+import { useRecordSelection } from "@/lib/useRecordSelection";
+import { DetailPanel, Sheet } from "@/components/DetailPanel";
+import { isActionableRequest, RequestPanel, type RequestRow } from "@/components/RecordPanels";
+import { Badge, Button, Card, EmptyState, ErrorState, humanize, Input, LoadingState, PageHeader, Select, statusTone, ViewTabs } from "@/components/ui";
 
-export default function RequestsPage() {
+const views = [
+  { value: "inbox", label: "Inbox" }, { value: "tickets", label: "Help desk" },
+  { value: "expenses", label: "Expenses" }, { value: "loans", label: "Equipment" },
+] as const;
+const inboxFilters = [{ value: "all", label: "All" }, { value: "action", label: "Needs my action" }, { value: "mine", label: "My requests" }] as const;
+
+interface Ticket {
+  request_id: string;
+  subject: string;
+  status: string;
+  category: string;
+  requester_name: string;
+  assignee_name: string | null;
+  assignee_employee_id: string | null;
+  description: string;
+  resolution: string | null;
+}
+interface Expense {
+  request_id: string;
+  employee_name: string;
+  amount_inr: string;
+  category: string;
+  expense_date: string;
+  status: string;
+  receipt_attachment_id: string | null;
+  reimbursement_ref: string | null;
+  reimbursed_at: string | null;
+}
+interface Asset {
+  id: string;
+  asset_tag: string;
+  name: string;
+  status: string;
+  active_loan_request_id: string | null;
+  holder_name: string | null;
+  loan_due_date: string | null;
+  loan_status: string | null;
+}
+
+function TicketDetails({ ticket }: { ticket: Ticket }) {
   const { user, hasRole } = useAuth();
   const qc = useQueryClient();
-  const [searchParams] = useSearchParams();
-  const [tab, setTab] = useState<"inbox" | "tickets" | "expenses" | "loans">("inbox");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [decisionComment, setDecisionComment] = useState("");
-  const [errorMsg, setErrorMsg] = useState("");
-
-  // Ticket form & selection
-  const [tktCategory, setTktCategory] = useState("it");
-  const [tktSubject, setTktSubject] = useState("");
-  const [tktDesc, setTktDesc] = useState("");
-  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
-  const [tktComment, setTktComment] = useState("");
-  const [tktAssigneeDraft, setTktAssigneeDraft] = useState("");
-  const [tktResolutionDraft, setTktResolutionDraft] = useState("");
-
-  // Expense form
-  const [expAmt, setExpAmt] = useState("1200.00");
-  const [expCat, setExpCat] = useState("Travel");
-  const [expDate, setExpDate] = useState("2026-12-11");
-  const [expAttId, setExpAttId] = useState<string | null>(null);
-  const [reimbRef, setReimbRef] = useState("UTR-2026-881");
-
-  // Loan form
-  const [loanAssetId, setLoanAssetId] = useState("asset_monitor_02");
-  const [loanDue, setLoanDue] = useState("2026-12-30");
-
-  useEffect(() => {
-    const pTab = searchParams.get("tab");
-    if (pTab === "inbox" || pTab === "tickets" || pTab === "expenses" || pTab === "loans") {
-      setTab(pTab);
-    }
-    const pId = searchParams.get("id");
-    if (pId) {
-      setTab("inbox");
-      setSelectedId(pId);
-    }
-  }, [searchParams]);
-
-  const { data: inbox } = useQuery({
-    queryKey: ["requests-inbox", user?.account_id],
-    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/requests"),
-    enabled: Boolean(user),
+  const canManage = hasRole("office_services", "hr", "org_admin");
+  const [owner, setOwner] = useState(ticket.assignee_employee_id || user?.employee_id || "");
+  const [resolution, setResolution] = useState(ticket.resolution || "");
+  const [comment, setComment] = useState("");
+  const id = encodeURIComponent(ticket.request_id);
+  const comments = useQuery({
+    queryKey: ["ticket-comments", user?.account_id, ticket.request_id],
+    queryFn: () => apiFetch<{ items: { id: string; author_name: string; body: string }[] }>("/api/v1/tickets/" + id + "/comments"),
   });
-
-  const { data: detail } = useQuery({
-    queryKey: ["request-detail", user?.account_id, selectedId],
-    queryFn: () => apiFetch<any>(`/api/v1/requests/${selectedId}`),
-    enabled: Boolean(user) && Boolean(selectedId),
-  });
-
-  const { data: leaveImpact } = useQuery({
-    queryKey: ["leave-impact", user?.account_id, selectedId],
-    queryFn: () => apiFetch<any>(`/api/v1/leave/requests/${selectedId}/impact`),
-    enabled: Boolean(user) && Boolean(selectedId && detail?.kind === "leave"),
-  });
-
-  const { data: tickets } = useQuery({
-    queryKey: ["tickets", user?.account_id],
-    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/tickets"),
-    enabled: Boolean(user),
-  });
-  const { data: ticketComments } = useQuery({
-    queryKey: ["ticket-comments", user?.account_id, selectedTicketId],
-    queryFn: () => apiFetch<{ items: any[] }>(`/api/v1/tickets/${selectedTicketId}/comments`),
-    enabled: Boolean(user) && Boolean(selectedTicketId),
-  });
-  const { data: emps } = useQuery({
+  const employees = useQuery({
     queryKey: ["employees-list", user?.account_id],
-    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/people/employees?page_size=100"),
-    enabled: Boolean(user) && hasRole("office_services", "hr", "org_admin"),
+    queryFn: () => apiFetch<{ items: { id: string; full_name: string }[] }>("/api/v1/people/employees?page_size=100"),
+    enabled: canManage,
   });
-  const { data: expenses } = useQuery({
-    queryKey: ["expenses", user?.account_id],
-    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/expenses"),
-    enabled: Boolean(user),
-  });
-  const { data: assets } = useQuery({
-    queryKey: ["assets", user?.account_id],
-    queryFn: () => apiFetch<{ items: any[] }>("/api/v1/assets"),
-    enabled: Boolean(user),
-  });
-
-  const decide = useMutation({
-    mutationFn: (arg: { id: string; action: "approve" | "reject"; version: number }) =>
-      apiFetch(`/api/v1/requests/${arg.id}/decide`, {
-        method: "POST",
-        body: JSON.stringify({ action: arg.action, comment: decisionComment, expected_version: arg.version }),
+  const update = useMutation({
+    mutationFn: (resolve: boolean) => apiFetch("/api/v1/tickets/" + id, {
+      method: "PATCH",
+      body: JSON.stringify({
+        status: resolve ? "resolved" : undefined,
+        assignee_employee_id: owner || undefined,
+        resolution: resolution || (resolve ? "Resolved by office services" : undefined),
       }),
-    onSuccess: () => {
-      setErrorMsg("");
-      setDecisionComment("");
-      void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
-      void qc.invalidateQueries({ queryKey: ["request-detail", selectedId] });
+    }),
+    onSuccess: async () => {
+      await Promise.all([qc.invalidateQueries({ queryKey: ["tickets"] }), qc.invalidateQueries({ queryKey: ["requests-inbox"] }), qc.invalidateQueries({ queryKey: ["request-detail"] })]);
     },
-    onError: (e: ApiError) => setErrorMsg(e.detail || e.message),
   });
-
-  const acceptSwap = useMutation({
-    mutationFn: (id: string) => apiFetch(`/api/v1/swaps/${id}/accept`, { method: "POST" }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
-      void qc.invalidateQueries({ queryKey: ["request-detail", selectedId] });
+  const addComment = useMutation({
+    mutationFn: () => apiFetch("/api/v1/tickets/" + id + "/comments", { method: "POST", body: JSON.stringify({ body: comment.trim() }) }),
+    onSuccess: async () => {
+      setComment("");
+      await comments.refetch();
     },
   });
 
-  const createTicket = useMutation({
-    mutationFn: () =>
-      apiFetch("/api/v1/tickets", {
-        method: "POST",
-        body: JSON.stringify({ category: tktCategory, subject: tktSubject, description: tktDesc }),
-      }),
-    onSuccess: () => {
-      setTktSubject("");
-      setTktDesc("");
-      void qc.invalidateQueries({ queryKey: ["tickets"] });
-      void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
-    },
-  });
-
-  const resolveTicket = useMutation({
-    mutationFn: (arg: { id: string; status?: string; assignee_employee_id?: string | null; resolution?: string }) =>
-      apiFetch(`/api/v1/tickets/${arg.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          status: arg.status,
-          resolution: arg.resolution,
-          assignee_employee_id: arg.assignee_employee_id,
-        }),
-      }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["tickets"] }),
-  });
-
-  const addTicketComment = useMutation({
-    mutationFn: (id: string) =>
-      apiFetch(`/api/v1/tickets/${id}/comments`, {
-        method: "POST",
-        body: JSON.stringify({ body: tktComment }),
-      }),
-    onSuccess: () => {
-      setTktComment("");
-      void qc.invalidateQueries({ queryKey: ["ticket-comments"] });
-    },
-  });
-
-  const uploadReceipt = async (e: ChangeEvent<HTMLInputElement>) => {
-    const f = e.target.files?.[0];
-    if (!f) return;
-    const fd = new FormData();
-    fd.append("file", f);
-    fd.append("owner_type", "expense");
-    fd.append("owner_id", "pending");
-    const res = await apiFetch<{ id: string }>("/api/v1/attachments", { method: "POST", body: fd });
-    setExpAttId(res.id);
-  };
-
-  const submitExpense = useMutation({
-    mutationFn: () =>
-      apiFetch("/api/v1/expenses", {
-        method: "POST",
-        body: JSON.stringify({
-          amount_inr: expAmt,
-          category: expCat,
-          expense_date: expDate,
-          receipt_attachment_id: expAttId,
-        }),
-      }),
-    onSuccess: () => {
-      setExpAttId(null);
-      void qc.invalidateQueries({ queryKey: ["expenses"] });
-      void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
-    },
-  });
-
-  const reimburseExpense = useMutation({
-    mutationFn: (id: string) =>
-      apiFetch(`/api/v1/expenses/${id}/reimburse`, {
-        method: "POST",
-        body: JSON.stringify({ reimbursement_ref: reimbRef }),
-      }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["expenses"] }),
-  });
-
-  const requestLoan = useMutation({
-    mutationFn: () =>
-      apiFetch("/api/v1/loans", { method: "POST", body: JSON.stringify({ asset_id: loanAssetId, due_date: loanDue }) }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["assets"] });
-      void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
-    },
-  });
-
-  const issueLoan = useMutation({
-    mutationFn: (id: string) => apiFetch(`/api/v1/loans/${id}/issue`, { method: "POST" }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["assets"] }),
-  });
-
-  const returnLoan = useMutation({
-    mutationFn: (id: string) => apiFetch(`/api/v1/loans/${id}/return`, { method: "POST" }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["assets"] }),
-  });
-
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-xl font-semibold text-slate-900">Requests & Office Services</h1>
-        <div className="flex flex-wrap gap-1 rounded-lg bg-slate-200/70 p-1 text-xs font-medium">
-          {(["inbox", "tickets", "expenses", "loans"] as const).map((t) => (
-            <button
-              key={t}
-              onClick={() => setTab(t)}
-              className={`rounded-md px-3 py-1.5 capitalize cursor-pointer ${
-                tab === t ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
-              }`}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
+  return <div className="stacked-form text-sm">
+    <p className="flex flex-wrap items-center gap-2"><Badge tone={statusTone(ticket.status)}>{humanize(ticket.status)}</Badge> {ticket.requester_name} · {ticket.category.toUpperCase()}</p>
+    <p className="break-words">{ticket.description || "No description."}</p>
+    <p className="text-muted">Assignee: {ticket.assignee_name || "Unassigned"}</p>
+    {ticket.resolution && <p className="form-note break-words">Resolution: {ticket.resolution}</p>}
+    {canManage && <form className="stacked-form border-t border-line pt-4" onSubmit={(event) => { event.preventDefault(); update.mutate(false); }}>
+      <label>Ticket assignee<Select value={owner} onChange={(event) => setOwner(event.target.value)}>
+        <option value="">Select assignee</option>
+        {employees.data?.items.map((employee) => <option key={employee.id} value={employee.id}>{employee.full_name}</option>)}
+      </Select></label>
+      <label>Resolution note<Input value={resolution} onChange={(event) => setResolution(event.target.value)} /></label>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" variant="outline" disabled={update.isPending}>Save changes</Button>
+        {ticket.status !== "resolved" && <Button type="button" disabled={update.isPending} onClick={() => update.mutate(true)}>Resolve</Button>}
       </div>
+      {update.isSuccess && <p role="status" className="form-note">Ticket updated.</p>}
+      {update.isError && <ErrorState title={update.error.message} />}
+    </form>}
+    <section className="stacked-form border-t border-line pt-4">
+      <h3 className="font-semibold">Comments</h3>
+      {comments.isPending && <LoadingState label="Loading comments…" />}
+      {comments.isError && <ErrorState title={comments.error.message} onRetry={() => void comments.refetch()} />}
+      {comments.data?.items.map((entry) => <p key={entry.id} className="rounded-lg bg-slate-50 p-3 break-words"><strong>{entry.author_name}</strong> · {entry.body}</p>)}
+      {comments.data?.items.length === 0 && <p className="text-muted">No comments yet.</p>}
+      <form className="stacked-form" onSubmit={(event) => { event.preventDefault(); if (comment.trim()) addComment.mutate(); }}>
+        <label>Ticket comment<Input value={comment} onChange={(event) => setComment(event.target.value)} /></label>
+        <Button type="submit" variant="outline" className="justify-self-start" disabled={!comment.trim() || addComment.isPending}>Post comment</Button>
+        {addComment.isError && <ErrorState title={addComment.error.message} />}
+      </form>
+    </section>
+  </div>;
+}
 
-      {errorMsg && <div className="rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-700">{errorMsg}</div>}
+function ExpenseForm({ close }: { close: () => void }) {
+  const qc = useQueryClient();
+  const [amount, setAmount] = useState("");
+  const [category, setCategory] = useState("");
+  const [date, setDate] = useState("");
+  const [attachmentId, setAttachmentId] = useState("");
+  const upload = useMutation({
+    mutationFn: (file: File) => {
+      const data = new FormData();
+      data.append("file", file);
+      data.append("owner_type", "expense");
+      data.append("owner_id", "pending");
+      return apiFetch<{ id: string }>("/api/v1/attachments", { method: "POST", body: data });
+    },
+    onSuccess: ({ id }) => setAttachmentId(id),
+  });
+  const submit = useMutation({
+    mutationFn: () => apiFetch("/api/v1/expenses", {
+      method: "POST", body: JSON.stringify({ amount_inr: amount, category: category.trim(), expense_date: date, receipt_attachment_id: attachmentId || null }),
+    }),
+    onSuccess: async () => {
+      await Promise.all([qc.invalidateQueries({ queryKey: ["expenses"] }), qc.invalidateQueries({ queryKey: ["requests-inbox"] })]);
+      close();
+    },
+  });
+  return <form className="stacked-form" onSubmit={(event) => { event.preventDefault(); if (!upload.isPending && !upload.isError) submit.mutate(); }}>
+    <label>Amount INR<Input required inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
+    <label>Expense category<Input required value={category} onChange={(event) => setCategory(event.target.value)} /></label>
+    <label>Expense date<Input required type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
+    <label>Receipt upload<Input type="file" accept=".pdf,.png,.jpg,.jpeg" disabled={upload.isPending || submit.isPending} onChange={(event) => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      setAttachmentId("");
+      upload.reset();
+      if (file) upload.mutate(file);
+    }} /></label>
+    {upload.isPending && <LoadingState label="Uploading receipt…" />}
+    {attachmentId && <p role="status" className="form-note">Receipt uploaded</p>}
+    {(upload.isError || submit.isError) && <ErrorState title={(upload.error || submit.error)?.message} />}
+    <Button type="submit" className="justify-self-start" disabled={submit.isPending || upload.isPending || upload.isError}>Submit claim</Button>
+  </form>;
+}
 
-      {tab === "inbox" && (
-        <div className="grid gap-4 lg:grid-cols-3">
-          <Card className="lg:col-span-2 overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                  <th className="py-2 pr-3">Subject</th>
-                  <th className="py-2 pr-3">Requester</th>
-                  <th className="py-2 pr-3">Approver</th>
-                  <th className="py-2 pr-3">Submitted</th>
-                  <th className="py-2">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {(inbox?.items || []).map((r) => (
-                  <tr key={r.id} className={`hover:bg-slate-50 ${selectedId === r.id ? "bg-indigo-50/50" : ""}`}>
-                    <td className="py-2 pr-3">
-                      <button
-                        onClick={() => setSelectedId(r.id)}
-                        className="text-left font-medium text-indigo-700 hover:underline cursor-pointer"
-                      >
-                        {r.subject}
-                      </button>
-                      <div className="text-[11px] text-slate-500">{r.kind}</div>
-                    </td>
-                    <td className="py-2 pr-3 text-xs">{r.requester_name}</td>
-                    <td className="py-2 pr-3 text-xs text-slate-600">{r.approver_name || r.current_approver_role || "—"}</td>
-                    <td className="py-2 pr-3 text-xs text-slate-500">{r.created_at.slice(0, 10)}</td>
-                    <td className="py-2">
-                      <Badge tone={statusTone(r.status)}>{r.status}</Badge>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </Card>
+function TicketForm({ close }: { close: () => void }) {
+  const qc = useQueryClient();
+  const [category, setCategory] = useState("it");
+  const [subject, setSubject] = useState("");
+  const [description, setDescription] = useState("");
+  const submit = useMutation({
+    mutationFn: () => apiFetch("/api/v1/tickets", {
+      method: "POST", body: JSON.stringify({ category, subject: subject.trim(), description }),
+    }),
+    onSuccess: async () => {
+      await Promise.all([qc.invalidateQueries({ queryKey: ["tickets"] }), qc.invalidateQueries({ queryKey: ["requests-inbox"] })]);
+      close();
+    },
+  });
+  return <form className="stacked-form" onSubmit={(event) => { event.preventDefault(); if (subject.trim()) submit.mutate(); }}>
+    <label>Ticket category<Select value={category} onChange={(event) => setCategory(event.target.value)}>
+      <option value="it">IT</option><option value="facilities">Facilities</option><option value="hr">HR</option>
+    </Select></label>
+    <label>Subject<Input required value={subject} onChange={(event) => setSubject(event.target.value)} /></label>
+    <label>Details<textarea className="ui-input min-h-28 py-2" value={description} onChange={(event) => setDescription(event.target.value)} /></label>
+    {submit.isError && <ErrorState title={submit.error.message} />}
+    <Button type="submit" disabled={!subject.trim() || submit.isPending} className="justify-self-start">Submit ticket</Button>
+  </form>;
+}
 
-          <Card className="space-y-3">
-            {detail ? (
-              <>
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-slate-900">{detail.subject}</h2>
-                  <Badge tone={statusTone(detail.status)}>{detail.status}</Badge>
-                </div>
-                <div className="text-xs text-slate-600">
-                  Requester: {detail.requester_name} · Version: {detail.version}
-                </div>
+function LoanForm({ assets, close }: { assets: Asset[]; close: () => void }) {
+  const qc = useQueryClient();
+  const [asset, setAsset] = useState("");
+  const [due, setDue] = useState("");
+  const submit = useMutation({
+    mutationFn: () => apiFetch("/api/v1/loans", { method: "POST", body: JSON.stringify({ asset_id: asset, due_date: due }) }),
+    onSuccess: async () => {
+      await Promise.all([qc.invalidateQueries({ queryKey: ["assets"] }), qc.invalidateQueries({ queryKey: ["requests-inbox"] })]);
+      close();
+    },
+  });
+  return <form className="stacked-form" onSubmit={(event) => { event.preventDefault(); submit.mutate(); }}>
+    <label>Asset<Select required value={asset} onChange={(event) => setAsset(event.target.value)}>
+      <option value="">Select equipment</option>
+      {assets.filter((item) => item.status === "available").map((item) => <option key={item.id} value={item.id}>{item.asset_tag} · {item.name}</option>)}
+    </Select></label>
+    <label>Due date<Input type="date" required value={due} onChange={(event) => setDue(event.target.value)} /></label>
+    {submit.isError && <ErrorState title={submit.error.message} />}
+    <Button type="submit" disabled={submit.isPending} className="justify-self-start">Request loan</Button>
+  </form>;
+}
 
-                {detail.kind === "leave" && leaveImpact && (
-                  <div className="rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs space-y-1">
-                    <div className="font-semibold text-amber-900">
-                      Leave Impact ({leaveImpact.days_charged}d) — Available: {leaveImpact.projected_available} / min{" "}
-                      {leaveImpact.min_staff_per_day}
-                    </div>
-                    {leaveImpact.causes_coverage_gap && <div className="text-rose-700 font-medium">Coverage gap warning!</div>}
-                    {leaveImpact.overlapping_absences.length > 0 && (
-                      <div>
-                        Overlapping: {leaveImpact.overlapping_absences.map((a: any) => a.full_name).join(", ")}
-                      </div>
-                    )}
-                    {leaveImpact.at_risk_tasks.length > 0 && (
-                      <div className="space-y-1">
-                        <div>At-risk tasks:</div>
-                        <ul className="list-disc pl-4 space-y-0.5">
-                          {leaveImpact.at_risk_tasks.map((t: any) => (
-                            <li key={t.id}>
-                              <Link to={`/work?task=${t.id}`} className="font-medium text-indigo-700 hover:underline">
-                                {t.title}
-                              </Link>{" "}
-                              <span className="text-slate-600">(due {t.due_date})</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                )}
+function ExpenseDetails({ expense }: { expense: Expense }) {
+  const { hasRole } = useAuth();
+  const qc = useQueryClient();
+  const [reference, setReference] = useState("");
+  const reimburse = useMutation({
+    mutationFn: () => apiFetch("/api/v1/expenses/" + encodeURIComponent(expense.request_id) + "/reimburse", {
+      method: "POST", body: JSON.stringify({ reimbursement_ref: reference.trim() }),
+    }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["expenses"] }),
+  });
+  return <div className="stacked-form text-sm">
+    <p><Badge tone={statusTone(expense.status)}>{humanize(expense.status)}</Badge></p>
+    <p><strong>{expense.employee_name}</strong> · {expense.expense_date}</p>
+    {expense.receipt_attachment_id && <a className="text-link justify-self-start" href={"/api/v1/attachments/" + encodeURIComponent(expense.receipt_attachment_id)} target="_blank" rel="noreferrer">Download receipt <ArrowUpRight size={14} aria-hidden /></a>}
+    {expense.reimbursement_ref && <p className="form-note">Reimbursed · {expense.reimbursement_ref}</p>}
+    {hasRole("finance") && expense.status === "approved" && !expense.reimbursed_at && <form className="stacked-form border-t border-line pt-4" onSubmit={(event) => { event.preventDefault(); if (reference.trim()) reimburse.mutate(); }}>
+      <label>Reimbursement reference<Input required value={reference} onChange={(event) => setReference(event.target.value)} /></label>
+      <Button type="submit" className="justify-self-start" disabled={!reference.trim() || reimburse.isPending}>Reimburse</Button>
+      {reimburse.isError && <ErrorState title={reimburse.error.message} />}
+    </form>}
+  </div>;
+}
 
-                {detail.kind === "shift_swap" &&
-                  detail.status === "pending" &&
-                  detail.current_approver_employee_id === user?.employee_id && (
-                    <Button size="sm" onClick={() => acceptSwap.mutate(detail.id)}>
-                      Accept shift swap
-                    </Button>
-                  )}
+function AssetDetails({ asset }: { asset: Asset }) {
+  const { hasRole } = useAuth();
+  const qc = useQueryClient();
+  const update = useMutation({
+    mutationFn: (action: "issue" | "return") => apiFetch("/api/v1/loans/" + encodeURIComponent(asset.active_loan_request_id ?? "") + "/" + action, { method: "POST" }),
+    onSuccess: async () => {
+      await Promise.all([qc.invalidateQueries({ queryKey: ["assets"] }), qc.invalidateQueries({ queryKey: ["requests-inbox"] })]);
+    },
+  });
+  const status = asset.loan_status || asset.status;
+  return <div className="stacked-form text-sm">
+    <p>{asset.asset_tag} · <Badge tone={statusTone(status)}>{humanize(status)}</Badge></p>
+    {asset.holder_name && <p>{asset.holder_name} · Due {asset.loan_due_date}</p>}
+    {hasRole("office_services") && asset.active_loan_request_id && (status === "approved" || status === "issued") && (
+      <Button className="justify-self-start" onClick={() => update.mutate(status === "approved" ? "issue" : "return")} disabled={update.isPending}>{status === "approved" ? "Issue" : "Record return"}</Button>
+    )}
+    {update.isSuccess && <p role="status" className="form-note">Equipment record updated.</p>}
+    {update.isError && <ErrorState title={update.error.message} />}
+  </div>;
+}
 
-                {detail.can_decide && ["pending", "awaiting_manager"].includes(detail.status) && (
-                  <div className="space-y-2 border-t border-slate-100 pt-2">
-                    <Input
-                      aria-label="Decision comment"
-                      placeholder="Decision comment..."
-                      value={decisionComment}
-                      onChange={(e) => setDecisionComment(e.target.value)}
-                    />
-                    <div className="flex gap-2">
-                      <Button
-                        size="sm"
-                        onClick={() => decide.mutate({ id: detail.id, action: "approve", version: detail.version })}
-                      >
-                        Approve
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        onClick={() => decide.mutate({ id: detail.id, action: "reject", version: detail.version })}
-                      >
-                        Reject
-                      </Button>
-                    </div>
-                  </div>
-                )}
+export default function RequestsPage() {
+  const { user } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const inboxRecord = useRecordSelection("id");
+  const itemRecord = useRecordSelection("item");
+  const tab = inboxRecord.selected ? "inbox" : views.find((view) => view.value === params.get("tab"))?.value ?? "inbox";
+  const selection = tab === "inbox" ? inboxRecord : itemRecord;
+  const { selected, select } = selection;
+  const [filter, setFilter] = useState<(typeof inboxFilters)[number]["value"]>("all");
+  const section = useRef<HTMLHeadingElement>(null);
 
-                <div className="border-t border-slate-100 pt-2 space-y-1">
-                  <div className="text-xs font-semibold text-slate-700">History</div>
-                  {(detail.decisions || []).map((d: any) => (
-                    <div key={d.id} className="text-xs text-slate-600">
-                      {d.actor_name} {d.action} ({d.created_at.slice(0, 10)}) {d.comment && `— ${d.comment}`}
-                    </div>
-                  ))}
-                </div>
-              </>
-            ) : (
-              <div className="text-xs text-slate-500">Select a request to inspect details, impact, and approval history.</div>
-            )}
-          </Card>
+  const inbox = useQuery({
+    queryKey: ["requests-inbox", user?.account_id],
+    queryFn: () => apiFetch<{ items: RequestRow[] }>("/api/v1/requests"),
+    enabled: Boolean(user) && tab === "inbox",
+  });
+  const tickets = useQuery({
+    queryKey: ["tickets", user?.account_id],
+    queryFn: () => apiFetch<{ items: Ticket[] }>("/api/v1/tickets"),
+    enabled: Boolean(user) && tab === "tickets",
+  });
+  const expenses = useQuery({
+    queryKey: ["expenses", user?.account_id],
+    queryFn: () => apiFetch<{ items: Expense[] }>("/api/v1/expenses"),
+    enabled: Boolean(user) && tab === "expenses",
+  });
+  const assets = useQuery({
+    queryKey: ["assets", user?.account_id],
+    queryFn: () => apiFetch<{ items: Asset[] }>("/api/v1/assets"),
+    enabled: Boolean(user) && tab === "loans",
+  });
+
+  const selectedTicket = tickets.data?.items.find((item) => item.request_id === selected);
+  const selectedExpense = expenses.data?.items.find((item) => item.request_id === selected);
+  const selectedAsset = assets.data?.items.find((item) => item.id === selected);
+  const panel = { onClose: () => select(""), returnFocusId: "request-" + selected, fallbackFocusId: "requests-list" };
+  const expenseTitle = (item: Expense) => "₹" + item.amount_inr + " · " + item.category;
+  const sources = {
+    inbox: { title: "Request inbox", query: inbox, icon: Inbox, rows: inbox.data?.items
+      .filter((row) => filter === "all" || (filter === "mine" ? row.requester_employee_id === user?.employee_id : user && isActionableRequest(row, user)))
+      .map((row) => ({ id: row.id, title: row.subject, meta: row.requester_name + " · " + humanize(row.kind), status: row.status })) },
+    tickets: { title: "Help desk tickets", query: tickets, icon: Headphones, rows: tickets.data?.items
+      .map((row) => ({ id: row.request_id, title: row.subject, meta: row.category.toUpperCase() + " · " + (row.assignee_name || "Unassigned"), status: row.status })) },
+    expenses: { title: "Expense claims", query: expenses, icon: Receipt, rows: expenses.data?.items
+      .map((row) => ({ id: row.request_id, title: expenseTitle(row), meta: row.employee_name + " · " + row.expense_date, status: row.reimbursed_at ? "reimbursed" : row.status })) },
+    loans: { title: "Equipment inventory", query: assets, icon: Boxes, rows: assets.data?.items
+      .map((row) => ({ id: row.id, title: row.name, meta: row.asset_tag + (row.holder_name ? " · " + row.holder_name : ""), status: row.loan_status || row.status })) },
+  };
+  const { title, query, icon: Icon, rows = [] } = sources[tab];
+  const addLabel = { tickets: "New ticket", expenses: "New claim", loans: "Request equipment" };
+  const detailTitle = selectedTicket?.subject || (selectedExpense && expenseTitle(selectedExpense)) || selectedAsset?.name;
+  const detail = tab === "tickets" && selectedTicket ? <TicketDetails ticket={selectedTicket} />
+    : tab === "expenses" && selectedExpense ? <ExpenseDetails expense={selectedExpense} />
+    : tab === "loans" && selectedAsset ? <AssetDetails asset={selectedAsset} /> : null;
+
+  return <div className="page-flow">
+    <PageHeader title="Requests" description="Review approvals and manage office services." actions={tab !== "inbox" && (
+      <Sheet key={tab} title={addLabel[tab]} trigger={<Button type="button"><Plus size={17} aria-hidden />{addLabel[tab]}</Button>}>
+        {(close) => tab === "tickets" ? <TicketForm close={close} /> : tab === "expenses" ? <ExpenseForm close={close} /> : <LoanForm assets={assets.data?.items ?? []} close={close} />}
+      </Sheet>
+    )} />
+    <ViewTabs label="Request sections" options={views} value={tab} onChange={(value) => {
+      const next = new URLSearchParams(params);
+      next.set("tab", value);
+      next.delete("id");
+      next.delete("item");
+      setParams(next, { replace: Boolean(selected), preventScrollReset: true });
+    }} />
+    <div className={selected ? "list-detail has-detail" : "list-detail"}>
+      <Card className="queue-card">
+        <div className="queue-head">
+          <h2 ref={section} id="requests-list" tabIndex={-1}>{title} {query.data && <span className="count">{rows.length}</span>}</h2>
+          {tab === "inbox" && <ViewTabs label="Inbox filters" options={inboxFilters} value={filter} onChange={setFilter} />}
         </div>
-      )}
-
-      {tab === "tickets" && (
-        <div className="grid gap-4 md:grid-cols-3">
-          <Card className="space-y-3">
-            <h2 className="text-sm font-semibold text-slate-900">Submit Help Desk Ticket</h2>
-            <Select aria-label="Ticket category" value={tktCategory} onChange={(e) => setTktCategory(e.target.value)}>
-              <option value="it">IT</option>
-              <option value="facilities">Facilities</option>
-              <option value="hr">HR</option>
-            </Select>
-            <Input placeholder="Subject" value={tktSubject} onChange={(e) => setTktSubject(e.target.value)} />
-            <Input placeholder="Details" value={tktDesc} onChange={(e) => setTktDesc(e.target.value)} />
-            <Button size="sm" onClick={() => createTicket.mutate()} disabled={!tktSubject.trim()}>
-              Submit ticket
-            </Button>
-          </Card>
-          <Card className="md:col-span-2 space-y-3">
-            <h2 className="text-sm font-semibold text-slate-900">Tickets</h2>
-            {(tickets?.items || []).map((t) => {
-              const isSelected = selectedTicketId === t.request_id;
-              return (
-                <div key={t.request_id} className="border-b border-slate-100 py-2.5 text-xs space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <button
-                        onClick={() => {
-                          setSelectedTicketId(isSelected ? null : t.request_id);
-                          setTktAssigneeDraft(t.assignee_employee_id || user?.employee_id || "");
-                          setTktResolutionDraft(t.resolution || "");
-                        }}
-                        className="font-medium text-indigo-700 hover:underline text-left cursor-pointer"
-                      >
-                        [{t.category.toUpperCase()}] {t.subject}
-                      </button>
-                      <div className="text-slate-500">
-                        Requester: {t.requester_name} · Assignee: {t.assignee_name || "Unassigned"}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Badge tone={statusTone(t.status)}>{t.status}</Badge>
-                      {hasRole("office_services", "hr", "org_admin") && t.status !== "resolved" && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() =>
-                            resolveTicket.mutate({
-                              id: t.request_id,
-                              status: "resolved",
-                              assignee_employee_id: t.assignee_employee_id || user?.employee_id,
-                              resolution: t.resolution || "Resolved by office services",
-                            })
-                          }
-                        >
-                          Resolve
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                  {isSelected && (
-                    <div className="rounded-md bg-slate-50 p-3 space-y-2">
-                      <div className="text-slate-700">{t.description || "No details."}</div>
-                      {t.resolution && <div className="text-emerald-700 font-medium">Resolution: {t.resolution}</div>}
-                      {hasRole("office_services", "hr", "org_admin") && (
-                        <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-2">
-                          <Select
-                            aria-label="Ticket assignee"
-                            value={tktAssigneeDraft}
-                            onChange={(e) => setTktAssigneeDraft(e.target.value)}
-                            className="w-40 text-xs py-1"
-                          >
-                            <option value="">Select assignee...</option>
-                            {(emps?.items || []).map((e) => (
-                              <option key={e.id} value={e.id}>
-                                {e.full_name}
-                              </option>
-                            ))}
-                          </Select>
-                          <Input
-                            aria-label="Resolution note"
-                            placeholder="Resolution note..."
-                            value={tktResolutionDraft}
-                            onChange={(e) => setTktResolutionDraft(e.target.value)}
-                            className="flex-1 min-w-36 text-xs py-1"
-                          />
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() =>
-                              resolveTicket.mutate({
-                                id: t.request_id,
-                                assignee_employee_id: tktAssigneeDraft || undefined,
-                                resolution: tktResolutionDraft || undefined,
-                              })
-                            }
-                          >
-                            Assign / Save
-                          </Button>
-                        </div>
-                      )}
-                      <div className="space-y-1 border-t border-slate-200 pt-2">
-                        <div className="font-semibold text-slate-700">Comments</div>
-                        {(ticketComments?.items || []).map((c: any) => (
-                          <div key={c.id} className="text-slate-700">
-                            <span className="font-medium">{c.author_name}:</span> {c.body}
-                          </div>
-                        ))}
-                        <div className="flex gap-2 pt-1">
-                          <Input
-                            aria-label="Ticket comment"
-                            placeholder="Add ticket comment..."
-                            value={tktComment}
-                            onChange={(e) => setTktComment(e.target.value)}
-                            className="text-xs py-1"
-                          />
-                          <Button
-                            size="sm"
-                            onClick={() => addTicketComment.mutate(t.request_id)}
-                            disabled={!tktComment.trim() || addTicketComment.isPending}
-                          >
-                            Comment
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </Card>
-        </div>
-      )}
-
-      {tab === "expenses" && (
-        <div className="grid gap-4 md:grid-cols-3">
-          <Card className="space-y-3">
-            <h2 className="text-sm font-semibold text-slate-900">Submit Expense Claim</h2>
-            <Input aria-label="Amount INR" value={expAmt} onChange={(e) => setExpAmt(e.target.value)} placeholder="Amount INR" />
-            <Input aria-label="Expense category" value={expCat} onChange={(e) => setExpCat(e.target.value)} placeholder="Category" />
-            <Input aria-label="Expense date" type="date" value={expDate} onChange={(e) => setExpDate(e.target.value)} />
-            <Input aria-label="Receipt upload" type="file" accept=".pdf,.png,.jpg,.jpeg" onChange={uploadReceipt} />
-            {expAttId && <Badge tone="green">Receipt uploaded</Badge>}
-            <Button size="sm" onClick={() => submitExpense.mutate()}>
-              Submit claim
-            </Button>
-          </Card>
-          <Card className="md:col-span-2 space-y-2">
-            <h2 className="text-sm font-semibold text-slate-900">Expense Claims</h2>
-            {(expenses?.items || []).map((ex) => (
-              <div key={ex.request_id} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 py-2 text-xs">
-                <div>
-                  <div className="font-medium text-slate-900">
-                    {ex.employee_name} · ₹{ex.amount_inr} ({ex.category})
-                  </div>
-                  <div className="text-slate-500">
-                    {ex.expense_date}{" "}
-                    {ex.receipt_attachment_id && (
-                      <a href={`/api/v1/attachments/${ex.receipt_attachment_id}`} target="_blank" rel="noreferrer" className="text-indigo-600 underline">
-                        Receipt
-                      </a>
-                    )}
-                    {ex.reimbursement_ref && ` · Paid: ${ex.reimbursement_ref}`}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Badge tone={statusTone(ex.status)}>{ex.status}</Badge>
-                  {hasRole("finance") && ex.status === "approved" && !ex.reimbursed_at && (
-                    <div className="flex items-center gap-1">
-                      <Input value={reimbRef} onChange={(e) => setReimbRef(e.target.value)} className="w-28 text-xs py-1" />
-                      <Button size="sm" onClick={() => reimburseExpense.mutate(ex.request_id)}>
-                        Reimburse
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </Card>
-        </div>
-      )}
-
-      {tab === "loans" && (
-        <div className="grid gap-4 md:grid-cols-3">
-          <Card className="space-y-3">
-            <h2 className="text-sm font-semibold text-slate-900">Request Equipment Loan</h2>
-            <Select aria-label="Asset" value={loanAssetId} onChange={(e) => setLoanAssetId(e.target.value)}>
-              {(assets?.items || []).map((a) => (
-                <option key={a.id} value={a.id} disabled={a.status !== "available"}>
-                  {a.asset_tag} — {a.name} ({a.status})
-                </option>
-              ))}
-            </Select>
-            <Input type="date" value={loanDue} onChange={(e) => setLoanDue(e.target.value)} />
-            <Button size="sm" onClick={() => requestLoan.mutate()}>
-              Request loan
-            </Button>
-          </Card>
-          <Card className="md:col-span-2 space-y-2">
-            <h2 className="text-sm font-semibold text-slate-900">Equipment Inventory</h2>
-            {(assets?.items || []).map((a) => (
-              <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 py-2 text-xs">
-                <div>
-                  <div className="font-medium text-slate-900">
-                    {a.asset_tag} — {a.name}
-                  </div>
-                  <div className="text-slate-500">
-                    {a.holder_name ? `Holder: ${a.holder_name} (due ${a.loan_due_date})` : "In stock"}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Badge tone={statusTone(a.loan_status || a.status)}>{a.loan_status || a.status}</Badge>
-                  {hasRole("office_services") && a.loan_status === "approved" && (
-                    <Button size="sm" onClick={() => issueLoan.mutate(a.active_loan_request_id)}>
-                      Issue
-                    </Button>
-                  )}
-                  {hasRole("office_services") && a.loan_status === "issued" && (
-                    <Button size="sm" variant="outline" onClick={() => returnLoan.mutate(a.active_loan_request_id)}>
-                      Record return
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </Card>
-        </div>
-      )}
+        {query.isPending && <LoadingState />}
+        {query.isError && <ErrorState title={query.error.message} onRetry={() => void query.refetch()} />}
+        {query.isSuccess && !rows.length && <EmptyState title={filter === "action" && tab === "inbox" ? "No approvals waiting" : "No records to show"} />}
+        <ul className="record-list">
+          {rows.map((row) => <li key={row.id}>
+            <button id={"request-" + row.id} type="button" className="record-row" aria-expanded={selected === row.id} onClick={() => select(row.id)}>
+              <span className="tile-icon"><Icon size={17} aria-hidden /></span>
+              <span className="record-copy"><strong>{row.title}</strong><small>{row.meta}</small></span>
+              <Badge tone={statusTone(row.status)}>{humanize(row.status)}</Badge>
+              <ArrowUpRight size={16} aria-hidden className="row-arrow" />
+            </button>
+          </li>)}
+        </ul>
+      </Card>
+      {tab === "inbox" && selected && <RequestPanel key={selected} id={selected} {...panel} />}
+      {tab !== "inbox" && selected && <DetailPanel key={tab + selected} title={detailTitle || "Record details"} {...panel}>
+        {detail ?? (query.isPending ? <LoadingState /> : query.isError ? <ErrorState title={query.error.message} onRetry={() => void query.refetch()} /> : <EmptyState title="Record unavailable" />)}
+      </DetailPanel>}
     </div>
-  );
+  </div>;
 }
