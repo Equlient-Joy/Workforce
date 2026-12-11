@@ -7,6 +7,17 @@ test("employee mobile check-in and leave -> manager keyboard approval with cover
   await empPage.getByRole("button", { name: /Aarav Sharma/i }).click();
   await expect(empPage).toHaveURL(/\/today/);
 
+  // Inline attendance Fix & View balances stay on /today (do not open /people)
+  await empPage.getByRole("button", { name: "View balances" }).click();
+  await expect(empPage).toHaveURL(/\/today/);
+  await expect(empPage.getByText(/2026 Leave Balances/i)).toBeVisible();
+  const fixBtn = empPage.getByRole("button", { name: "Fix", exact: true });
+  await expect(fixBtn).toBeVisible();
+  await fixBtn.click();
+  await expect(empPage).toHaveURL(/\/today/);
+  await expect(empPage.getByRole("button", { name: "Submit correction" })).toBeVisible();
+  await empPage.getByRole("button", { name: "Cancel" }).first().click();
+
   // Mobile check-in & leave submission
   const checkInBtn = empPage.getByRole("button", { name: "Check in" });
   if (await checkInBtn.isVisible()) {

@@ -1,9 +1,16 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { Badge, Button, Card, Input, Select, statusTone } from "@/components/ui";
+
+function istToUtcIso(dateStr: string, hhmm: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const [hh, mm] = hhmm.split(":").map(Number);
+  const utcMs = Date.UTC(y, m - 1, d, hh - 5, mm - 30);
+  return new Date(utcMs).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
 
 export default function TodayPage() {
   const { user, hasRole } = useAuth();
@@ -12,6 +19,13 @@ export default function TodayPage() {
   const [leaveStart, setLeaveStart] = useState("2026-12-18");
   const [leaveEnd, setLeaveEnd] = useState("2026-12-18");
   const [leaveType, setLeaveType] = useState("annual");
+  const [showFixForm, setShowFixForm] = useState(false);
+  const [fixDate, setFixDate] = useState("");
+  const [fixInTime, setFixInTime] = useState("09:30");
+  const [fixOutTime, setFixOutTime] = useState("18:30");
+  const [fixMode, setFixMode] = useState("office");
+  const [fixReason, setFixReason] = useState("Missed check-in/out");
+  const [showBalances, setShowBalances] = useState(false);
   const [msg, setMsg] = useState("");
 
   const { data: att } = useQuery({
@@ -58,6 +72,27 @@ export default function TodayPage() {
       setMsg("Checked out for today.");
       void qc.invalidateQueries({ queryKey: ["attendance-today"] });
     },
+  });
+
+  const submitCorrection = useMutation({
+    mutationFn: (targetDate: string) =>
+      apiFetch("/api/v1/attendance/corrections", {
+        method: "POST",
+        body: JSON.stringify({
+          local_date: targetDate,
+          requested_clock_in_utc: istToUtcIso(targetDate, fixInTime),
+          requested_clock_out_utc: istToUtcIso(targetDate, fixOutTime),
+          requested_mode: fixMode,
+          reason: fixReason,
+        }),
+      }),
+    onSuccess: () => {
+      setShowFixForm(false);
+      setMsg("Attendance correction submitted for manager review.");
+      void qc.invalidateQueries({ queryKey: ["requests-inbox"] });
+      void qc.invalidateQueries({ queryKey: ["attendance-today"] });
+    },
+    onError: (e: ApiError) => setMsg(e.detail || e.message),
   });
 
   const submitLeave = useMutation({
@@ -123,11 +158,64 @@ export default function TodayPage() {
             <div className="text-xs text-emerald-700">Shift completed ({todayRecord.work_mode}).</div>
           )}
           {(att?.missing_dates || []).length > 0 && (
-            <div className="rounded-md bg-amber-50 p-2 text-xs text-amber-800 flex items-center justify-between">
-              <span>Missing attendance: {att?.missing_dates.join(", ")}</span>
-              <Link to="/people" className="font-semibold underline">
-                Fix
-              </Link>
+            <div className="space-y-2">
+              <div className="rounded-md bg-amber-50 p-2 text-xs text-amber-800 flex items-center justify-between">
+                <span>Missing attendance: {att?.missing_dates.join(", ")}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextOpen = !showFixForm;
+                    setShowFixForm(nextOpen);
+                    if (nextOpen && att?.missing_dates?.length) {
+                      setFixDate(att.missing_dates[0]);
+                    }
+                  }}
+                  className="font-semibold underline cursor-pointer"
+                >
+                  {showFixForm ? "Cancel" : "Fix"}
+                </button>
+              </div>
+              {showFixForm && (
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5 space-y-2 text-xs">
+                  <div className="grid grid-cols-2 gap-2">
+                    <Select
+                      aria-label="Missing attendance date"
+                      value={fixDate || att?.missing_dates[0] || ""}
+                      onChange={(e) => setFixDate(e.target.value)}
+                    >
+                      {(att?.missing_dates || []).map((d) => (
+                        <option key={d} value={d}>
+                          {d}
+                        </option>
+                      ))}
+                    </Select>
+                    <Select aria-label="Correction work mode" value={fixMode} onChange={(e) => setFixMode(e.target.value)}>
+                      <option value="office">Office</option>
+                      <option value="remote">Remote</option>
+                    </Select>
+                    <Input aria-label="Clock in IST" type="time" value={fixInTime} onChange={(e) => setFixInTime(e.target.value)} />
+                    <Input aria-label="Clock out IST" type="time" value={fixOutTime} onChange={(e) => setFixOutTime(e.target.value)} />
+                  </div>
+                  <Input
+                    aria-label="Correction reason"
+                    placeholder="Reason for correction..."
+                    value={fixReason}
+                    onChange={(e) => setFixReason(e.target.value)}
+                  />
+                  <div className="flex justify-end gap-2">
+                    <Button size="sm" variant="ghost" onClick={() => setShowFixForm(false)}>
+                      Cancel
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => submitCorrection.mutate(fixDate || att?.missing_dates[0] || "")}
+                      disabled={!fixReason.trim() || submitCorrection.isPending}
+                    >
+                      Submit correction
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </Card>
@@ -155,13 +243,31 @@ export default function TodayPage() {
             <Input aria-label="End date" type="date" value={leaveEnd} onChange={(e) => setLeaveEnd(e.target.value)} />
           </div>
           <div className="flex justify-between items-center">
-            <Link to="/people" className="text-xs text-indigo-600 hover:underline">
-              View balances
-            </Link>
+            <button
+              type="button"
+              onClick={() => setShowBalances((v) => !v)}
+              className="text-xs text-indigo-600 hover:underline cursor-pointer"
+            >
+              {showBalances ? "Hide balances" : "View balances"}
+            </button>
             <Button size="sm" onClick={() => submitLeave.mutate()} disabled={submitLeave.isPending}>
               Submit leave
             </Button>
           </div>
+          {showBalances && (
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5 text-xs space-y-1">
+              <div className="font-semibold text-slate-800">2026 Leave Balances</div>
+              {(balances?.items || []).map((b) => (
+                <div key={b.id} className="flex items-center justify-between text-slate-700">
+                  <span className="capitalize">{b.leave_type}</span>
+                  <span>
+                    {b.remaining_days}d left ({b.used_days} used / {b.allocated_days} allocated)
+                  </span>
+                </div>
+              ))}
+              {(balances?.items || []).length === 0 && <div className="text-slate-500">No leave balances recorded.</div>}
+            </div>
+          )}
         </Card>
 
         {/* Assigned Tasks */}
