@@ -120,7 +120,7 @@ function Attendance({ accountId }: { accountId: string }) {
       {dates.length > 0 && (
         <>
           <div className="attendance-alert">
-            <span>Missing attendance <strong>{dates.join(", ")}</strong></span>
+            <span>Missing attendance for <strong>{dates.length === 1 ? dates[0] : dates.length + " workdays"}</strong></span>
             <button ref={fixButton} type="button" className="text-link" aria-expanded={showFix} onClick={() => {
               correction.reset();
               if (!showFix) setFixDate(dates[0]);

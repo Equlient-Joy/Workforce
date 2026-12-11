@@ -54,9 +54,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["notifications", user?.account_id] }),
   });
 
-  const signOut = () => {
-    void logout().then(() => navigate("/login", { replace: true }), () => navigate("/login", { replace: true }));
-  };
+  const signOut = useMutation({ mutationFn: logout });
 
   if (!user) return null;
   const unread = notifications.data?.unread_count ?? 0;
@@ -117,14 +115,17 @@ export function AppShell({ children }: { children: ReactNode }) {
               {(close) => (
                 <>
                   <Link to={statements.to} className="menu-row" onClick={close}><Wallet size={18} aria-hidden />My salary statements</Link>
-                  <button type="button" className="menu-row" onClick={() => { close(); signOut(); }}><LogOut size={18} aria-hidden />Sign out</button>
+                  <button type="button" className="menu-row" disabled={signOut.isPending} onClick={() => { close(); signOut.mutate(); }}><LogOut size={18} aria-hidden />Sign out</button>
                 </>
               )}
             </Sheet>
           </div>
         </header>
 
-        <main className="workspace-main" id="main-content" tabIndex={-1} ref={main}>{children}</main>
+        <main className="workspace-main" id="main-content" tabIndex={-1} ref={main}>
+          {signOut.isError && <ErrorState title={signOut.error.message} onRetry={() => signOut.mutate()} />}
+          {children}
+        </main>
       </div>
 
       <nav className="workspace-mobile-nav" aria-label="Mobile navigation">

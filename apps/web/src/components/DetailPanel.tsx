@@ -18,6 +18,16 @@ function CloseIcon() {
   return <X size={18} aria-hidden />;
 }
 
+function restoreRecordFocus(returnId: string, fallbackId: string, panel: HTMLElement | null) {
+  requestAnimationFrame(() => {
+    const active = document.activeElement;
+    if (active !== document.body && !panel?.contains(active)) return;
+    const trigger = document.getElementById(returnId);
+    const fallback = document.getElementById(fallbackId);
+    (trigger?.getClientRects().length ? trigger : fallback)?.focus({ preventScroll: true });
+  });
+}
+
 export function DetailPanel({ title, onClose, children, returnFocusId, fallbackFocusId }: {
   title: string;
   onClose: () => void;
@@ -31,14 +41,8 @@ export function DetailPanel({ title, onClose, children, returnFocusId, fallbackF
   const frame = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
+    if (!wide) return;
     const panel = frame.current;
-    const restoreFocus = () => requestAnimationFrame(() => {
-      const active = document.activeElement;
-      if (active !== document.body && !panel?.contains(active)) return;
-      const trigger = document.getElementById(returnFocusId);
-      const fallback = document.getElementById(fallbackFocusId);
-      (trigger?.getClientRects().length ? trigger : fallback)?.focus({ preventScroll: true });
-    });
     panel?.addEventListener("focusout", onFocusOut);
     let focusWasInside = panel?.contains(document.activeElement) ?? false;
     function onFocusOut(event: FocusEvent) {
@@ -46,11 +50,11 @@ export function DetailPanel({ title, onClose, children, returnFocusId, fallbackF
     }
     const rememberFocus = () => { focusWasInside = true; };
     panel?.addEventListener("focusin", rememberFocus);
-    if (wide) closeButton.current?.focus({ preventScroll: true });
+    closeButton.current?.focus({ preventScroll: true });
     return () => {
       panel?.removeEventListener("focusout", onFocusOut);
       panel?.removeEventListener("focusin", rememberFocus);
-      if (focusWasInside) restoreFocus();
+      if (focusWasInside) restoreRecordFocus(returnFocusId, fallbackFocusId, panel);
     };
   }, [wide, returnFocusId, fallbackFocusId]);
 
@@ -75,7 +79,10 @@ export function DetailPanel({ title, onClose, children, returnFocusId, fallbackF
     <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="panel-overlay" />
-        <Dialog.Content ref={(node) => { frame.current = node; }} className="panel-dialog" aria-describedby={undefined} onCloseAutoFocus={(event) => event.preventDefault()}>
+        <Dialog.Content className="panel-dialog" aria-describedby={undefined} onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          restoreRecordFocus(returnFocusId, fallbackFocusId, null);
+        }}>
           <header className="panel-head">
             <Dialog.Title>{title}</Dialog.Title>
             <Dialog.Close className="icon-button" aria-label="Close details"><CloseIcon /></Dialog.Close>

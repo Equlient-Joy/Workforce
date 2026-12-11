@@ -181,7 +181,7 @@ function TicketForm({ close }: { close: () => void }) {
       <option value="it">IT</option><option value="facilities">Facilities</option><option value="hr">HR</option>
     </Select></label>
     <label>Subject<Input required value={subject} onChange={(event) => setSubject(event.target.value)} /></label>
-    <label>Details<textarea className="ui-input min-h-28 py-2" value={description} onChange={(event) => setDescription(event.target.value)} /></label>
+    <label>Details<textarea className="ui-field min-h-28 py-2" value={description} onChange={(event) => setDescription(event.target.value)} /></label>
     {submit.isError && <ErrorState title={submit.error.message} />}
     <Button type="submit" disabled={!subject.trim() || submit.isPending} className="justify-self-start">Submit ticket</Button>
   </form>;

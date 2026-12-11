@@ -1,0 +1,312 @@
+.payroll-workflow-steps {
+  display: grid;
+  gap: 0.65rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.payroll-step {
+  display: grid;
+  gap: 0.28rem;
+  align-content: start;
+  padding: 0.78rem 0.9rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.75rem;
+  background: var(--color-slate-50);
+}
+
+.payroll-step--current {
+  border-color: #c89d54;
+  background: #fdf8ee;
+}
+
+.payroll-step--ready {
+  border-color: #9ec8b6;
+  background: #f1f8f4;
+}
+
+.payroll-step--done {
+  border-color: #9ec8b6;
+  background: var(--color-mint);
+}
+
+.payroll-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--color-ink);
+}
+
+.payroll-step p {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--color-muted);
+}
+
+.payroll-table-wrap {
+  container-type: inline-size;
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(34rem, 72dvh);
+}
+
+.payroll-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+  font-size: 0.84rem;
+  --label-1: "Employee";
+  --label-2: "Base";
+  --label-3: "Deductions";
+  --label-4: "Bonus";
+  --label-5: "Net Pay";
+  --label-6: "Prev Net";
+  --label-7: "Change Explanation";
+}
+
+.payroll-table thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: #f2f4ed;
+  color: var(--color-muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 0.7rem 0.75rem;
+  border-bottom: 1px solid var(--color-line);
+  white-space: nowrap;
+}
+
+.payroll-table tbody th,
+.payroll-table tbody td {
+  padding: 0.72rem 0.75rem;
+  border-bottom: 1px solid var(--color-line);
+  vertical-align: top;
+}
+
+.payroll-table tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background: var(--color-surface);
+  font-weight: 650;
+}
+
+.payroll-table tbody tr:hover th,
+.payroll-table tbody tr:hover td,
+.payroll-table tbody tr[data-selected="true"] th,
+.payroll-table tbody tr[data-selected="true"] td {
+  background: #f2f7f3;
+}
+
+.payroll-money {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@container (width < 640px) {
+  .payroll-table,
+  .payroll-table thead,
+  .payroll-table tbody,
+  .payroll-table tr,
+  .payroll-table th,
+  .payroll-table td {
+    display: block;
+  }
+
+  .payroll-table thead {
+    display: none;
+  }
+
+  .payroll-table tbody {
+    display: grid;
+    gap: 0.65rem;
+    padding: 0.75rem;
+  }
+
+  .payroll-table tbody tr {
+    border: 1px solid var(--color-line);
+    border-radius: 0.75rem;
+    overflow: hidden;
+    background: var(--color-surface);
+  }
+
+  .payroll-table tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: #f2f4ed;
+    border-bottom: 1px solid var(--color-line);
+  }
+
+  .payroll-table tbody td {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid var(--color-slate-100);
+  }
+
+  .payroll-table tbody td:last-child {
+    border-bottom: 0;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+
+  .payroll-table tbody td::before {
+    font-size: 0.75rem;
+    font-weight: 650;
+    color: var(--color-muted);
+  }
+
+  .payroll-table tbody td:nth-child(2)::before { content: var(--label-2) ": "; }
+  .payroll-table tbody td:nth-child(3)::before { content: var(--label-3) ": "; }
+  .payroll-table tbody td:nth-child(4)::before { content: var(--label-4) ": "; }
+  .payroll-table tbody td:nth-child(5)::before { content: var(--label-5) ": "; }
+  .payroll-table tbody td:nth-child(6)::before { content: var(--label-6) ": "; }
+  .payroll-table tbody td:nth-child(7)::before { content: var(--label-7) ": "; }
+}
+
+.payroll-disclosure {
+  padding: 0;
+  overflow: hidden;
+}
+
+.payroll-disclosure-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  list-style: none;
+  cursor: pointer;
+  padding: 1rem 1.2rem;
+  user-select: none;
+}
+
+.payroll-disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+
+.payroll-disclosure-summary:hover {
+  background: var(--color-slate-50);
+}
+
+.payroll-disclosure-chevron {
+  flex: none;
+  color: var(--color-muted);
+  transition: transform 0.16s ease;
+}
+
+.payroll-disclosure[open] > .payroll-disclosure-summary {
+  border-bottom: 1px solid var(--color-line);
+}
+
+.payroll-disclosure[open] > .payroll-disclosure-summary .payroll-disclosure-chevron {
+  transform: rotate(180deg);
+}
+
+.payroll-disclosure-body {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem 1.2rem 1.2rem;
+}
+
+.payroll-override-toggle {
+  border: 1px solid var(--color-line);
+  border-radius: 0.7rem;
+  background: var(--color-slate-50);
+  padding: 0.45rem 0.7rem;
+}
+
+.payroll-override-toggle summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 650;
+  color: var(--color-forest);
+  list-style: none;
+}
+
+.payroll-override-toggle summary::-webkit-details-marker {
+  display: none;
+}
+
+.payroll-statement-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+.payroll-stat-cell {
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.65rem;
+  background: var(--color-slate-50);
+}
+
+.payroll-stat-cell dt {
+  font-size: 0.72rem;
+  font-weight: 650;
+  color: var(--color-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.payroll-stat-cell dd {
+  margin: 0.2rem 0 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.payroll-stat-cell--net {
+  grid-column: 1 / -1;
+  border-color: #9ec8b6;
+  background: var(--color-mint);
+}
+
+@media (width >= 720px) {
+  .payroll-workflow-steps {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.payroll-printout {
+  display: none;
+}
+
+@media print {
+  html > body:has(> .payroll-printout) {
+    /* A4 can activate the mobile dialog and its screen-only scrollbar compensation. */
+    margin: 0 !important;
+    overflow: visible !important;
+    background: white;
+  }
+
+  body:has(> .payroll-printout) > :not(.payroll-printout) {
+    display: none !important;
+  }
+
+  .payroll-printout {
+    display: block;
+    padding: 1rem;
+  }
+
+  .payroll-printout h1 {
+    margin-bottom: 1.25rem;
+    font-size: 1.5rem;
+    font-weight: 700;
+  }
+
+  .payroll-printout .payroll-stat-cell,
+  .payroll-printout li {
+    break-inside: avoid;
+  }
+}

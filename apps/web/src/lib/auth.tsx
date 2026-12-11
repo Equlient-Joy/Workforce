@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { apiFetch, setCsrfToken } from "./api";
+import { ApiError, apiFetch, setCsrfToken } from "./api";
 
 export interface UserSession {
   account_id: string;
@@ -89,12 +89,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = async () => {
     try {
       await apiFetch("/api/v1/auth/logout", { method: "POST" });
-    } finally {
-      prevAccountIdRef.current = null;
-      await resetSessionQueries();
-      setCsrfToken("");
-      setUser(null);
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 401)) throw error;
     }
+    prevAccountIdRef.current = null;
+    await resetSessionQueries();
+    setCsrfToken("");
+    setUser(null);
   };
 
   const hasRole = (...roles: string[]) =>

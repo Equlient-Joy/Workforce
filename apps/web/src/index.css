@@ -238,7 +238,6 @@
   .inline-form { display: grid; gap: .65rem; padding: .85rem; border: 1px solid var(--color-line); border-radius: .7rem; background: var(--color-slate-50); font-size: .86rem; }
   .field-grid { display: grid; gap: .65rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .field-grid label, .stacked-form label { display: grid; min-width: 0; align-content: start; gap: .35rem; font-size: .83rem; font-weight: 640; }
-  .field-grid .ui-input, .field-grid .ui-select { min-width: 0; }
   .leave-fields > label:first-child { grid-column: 1 / -1; }
   .balance-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .6rem; }
   .balance-line small { color: var(--color-muted); }
@@ -260,10 +259,10 @@
   .row-arrow { flex: none; color: var(--color-muted); }
   .queue-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem 1rem; padding: .6rem 1rem; border-top: 1px solid var(--color-line); }
   .filter-row { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
-  .filter-row .ui-select { width: auto; max-width: 100%; }
+  .filter-row > select { width: auto; max-width: 100%; }
   .search-field { display: flex; align-items: center; flex: 1 1 13rem; min-width: 0; position: relative; color: var(--color-muted); }
   .search-field svg { position: absolute; left: .75rem; pointer-events: none; }
-  .search-field .ui-input { padding-left: 2.25rem; }
+  .search-field input { padding-left: 2.25rem; }
   .check-label { display: inline-flex; align-items: center; min-height: 2.5rem; gap: .4rem; font-size: .86rem; white-space: nowrap; }
   .check-label input { accent-color: var(--color-forest); width: 1rem; height: 1rem; }
   .count { display: inline-grid; place-items: center; min-width: 1.45rem; padding-inline: .32rem; height: 1.4rem; border-radius: .55rem; font-size: .75rem; background: var(--color-slate-100); color: var(--color-muted); vertical-align: middle; }
