@@ -164,10 +164,11 @@ export function TaskPanel({ id, onClose, returnFocusId, fallbackFocusId, linkToM
 
 const requestFacts: Record<string, ReadonlyArray<readonly [string, string]>> = {
   leave: [["leave_type", "Leave type"], ["start_date", "Start"], ["end_date", "End"]],
-  attendance_correction: [["local_date", "Date"], ["requested_mode", "Work mode"], ["reason", "Reason"]],
+  attendance_correction: [["local_date", "Date"], ["requested_mode", "Work mode"], ["requested_clock_in_utc", "Requested check-in (UTC)"], ["requested_clock_out_utc", "Requested check-out (UTC)"], ["reason", "Reason"]],
   ticket: [["category", "Category"], ["description", "Description"], ["resolution", "Resolution"]],
-  expense: [["category", "Category"], ["incurred_date", "Date"]],
-  equipment_loan: [["asset_name", "Equipment"], ["asset_tag", "Asset tag"], ["due_date", "Due"]],
+  expense: [["category", "Category"], ["expense_date", "Date"]],
+  equipment_loan: [["asset_name", "Equipment"], ["asset_tag", "Asset tag"], ["due_date", "Due"], ["status", "Loan status"]],
+  shift_swap: [["teammate_accepted_at", "Teammate accepted"]],
   bonus_proposal: [["period_month", "Period"], ["rationale", "Rationale"]],
 };
 
@@ -178,7 +179,7 @@ export function RequestPanel({ id, onClose, returnFocusId, fallbackFocusId, link
   fallbackFocusId: string;
   linkToModule?: boolean;
 }) {
-  const { user } = useAuth();
+  const { user, hasRole } = useAuth();
   const qc = useQueryClient();
   const [comment, setComment] = useState("");
   const [notice, setNotice] = useState("");
@@ -205,7 +206,8 @@ export function RequestPanel({ id, onClose, returnFocusId, fallbackFocusId, link
   const refresh = async () => {
     await Promise.all([
       qc.invalidateQueries({ queryKey: key }),
-      ...["requests-inbox", "leave-impact", "leave-balances", "leave-requests", "attendance-today", "attendance-days", "shifts", "report-coverage-gaps", "reports", "notifications"].map(
+      ...["requests-inbox", "leave-impact", "leave-balances", "my-leaves", "attendance-today", "attendance-days",
+        "my-attendance", "shifts", "report", "notifications", "assets", "expenses", "bonus-proposals", "pay-run-detail"].map(
         (scope) => qc.invalidateQueries({ queryKey: [scope] }),
       ),
     ]);
@@ -232,6 +234,13 @@ export function RequestPanel({ id, onClose, returnFocusId, fallbackFocusId, link
       setNotice("Shift swap accepted.");
     },
   });
+  const cancelLeave = useMutation({
+    mutationFn: () => apiFetch("/api/v1/leave/requests/" + id + "/cancel", { method: "POST" }),
+    onSuccess: async () => {
+      await refresh();
+      setNotice("Approved leave cancelled.");
+    },
+  });
 
   return (
     <DetailPanel title={record?.subject ?? "Request details"} onClose={onClose} returnFocusId={returnFocusId} fallbackFocusId={fallbackFocusId}>
@@ -248,6 +257,9 @@ export function RequestPanel({ id, onClose, returnFocusId, fallbackFocusId, link
               <div key={field} className="grid gap-0.5"><dt className="text-xs font-semibold text-muted">{label}</dt><dd className="break-words">{record.detail[field]}</dd></div>
             ))}
           </dl>
+          {record.kind === "expense" && typeof record.detail.receipt_attachment_id === "string" && (
+            <a className="text-link" href={"/api/v1/attachments/" + encodeURIComponent(record.detail.receipt_attachment_id)} target="_blank" rel="noreferrer">View receipt</a>
+          )}
 
           {record.kind === "leave" && impact.isPending && <LoadingState label="Checking coverage…" />}
           {record.kind === "leave" && impact.isError && <ErrorState title="Coverage impact couldn’t load." onRetry={() => void impact.refetch()} />}
@@ -275,7 +287,10 @@ export function RequestPanel({ id, onClose, returnFocusId, fallbackFocusId, link
               </div>
             </div>
           )}
-          {(decide.error || swap.error) && <ErrorState title={(decide.error || swap.error)?.message} />}
+          {record.kind === "leave" && record.status === "approved" && hasRole("hr") && (
+            <Button variant="outline" className="justify-self-start" disabled={cancelLeave.isPending} onClick={() => cancelLeave.mutate()}>Cancel approved leave</Button>
+          )}
+          {(decide.error || swap.error || cancelLeave.error) && <ErrorState title={(decide.error || swap.error || cancelLeave.error)?.message} />}
           {notice && <p role="status" className="form-note">{notice}</p>}
 
           <section className="grid gap-1.5 border-t border-line pt-4">

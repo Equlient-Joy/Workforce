@@ -24,15 +24,30 @@ export default function WorkPage() {
   const { selected: selectedTaskId, select: selectTask } = useRecordSelection("task");
   const canManage = hasRole("manager", "hr", "org_admin");
 
-  const tab = selectedTaskId ? "tasks" : workViews.find((view) => view.value === searchParams.get("tab"))?.value ?? "tasks";
+  const scheduleTeam = searchParams.get("team") ?? "";
+  const scheduleDate = searchParams.get("date") ?? "";
+  const linkedTab = scheduleTeam || scheduleDate ? "schedule" : searchParams.get("tab");
+  const tab = selectedTaskId ? "tasks" : workViews.find((view) => view.value === linkedTab)?.value ?? "tasks";
   function setTab(value: typeof tab) {
     const next = new URLSearchParams(searchParams);
     next.set("tab", value);
     next.delete("task");
+    if (value !== "schedule") {
+      next.delete("date");
+      next.delete("team");
+    }
     setSearchParams(next, { replace: Boolean(selectedTaskId), preventScrollReset: true });
+  }
+  function filterSchedule(field: "team" | "date", value: string) {
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", "schedule");
+    if (value) next.set(field, value);
+    else next.delete(field);
+    setSearchParams(next, { replace: true, preventScrollReset: true });
   }
   const [viewMode, setViewMode] = useState<"list" | "board">("list");
   const [ownerFilter, setOwnerFilter] = useState("");
+  const [teamFilter, setTeamFilter] = useState("");
   const [overdueOnly, setOverdueOnly] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -66,10 +81,11 @@ export default function WorkPage() {
   const [notice, setNotice] = useState("");
 
   const taskQuery = useQuery({
-    queryKey: ["work-tasks", user?.account_id, ownerFilter, overdueOnly],
+    queryKey: ["work-tasks", user?.account_id, ownerFilter, teamFilter, overdueOnly],
     queryFn: () => {
       const p = new URLSearchParams();
       if (ownerFilter) p.set("owner_id", ownerFilter);
+      if (teamFilter) p.set("team_id", teamFilter);
       if (overdueOnly) p.set("overdue", "true");
       return apiFetch<{ items: WorkTask[] }>("/api/v1/work/tasks?" + p.toString());
     },
@@ -103,6 +119,19 @@ export default function WorkPage() {
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/work/shifts"),
     enabled: Boolean(user) && tab === "schedule",
   });
+  const { data: teams } = useQuery({
+    queryKey: ["teams-list", user?.account_id],
+    queryFn: () => apiFetch<{ items: { id: string; name: string }[] }>("/api/v1/people/teams"),
+    enabled: Boolean(user) && tab !== "recurring",
+  });
+  const { data: attendance } = useQuery({
+    queryKey: ["attendance-days", user?.account_id, "swap-date"],
+    queryFn: () => apiFetch<{ today_ist: string }>("/api/v1/attendance/days"),
+    enabled: Boolean(user) && tab === "schedule",
+  });
+  const scheduleRows = shifts.data?.items.filter((shift) =>
+    (!scheduleTeam || shift.team_id === scheduleTeam) && (!scheduleDate || shift.local_date === scheduleDate));
+  const futureShifts = shifts.data?.items.filter((shift) => attendance && shift.local_date > attendance.today_ist) ?? [];
 
   const recurring = useQuery({
     queryKey: ["recurring-templates", user?.account_id],
@@ -190,6 +219,18 @@ export default function WorkPage() {
         body: JSON.stringify({ active: arg.active }),
       }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["recurring-templates"] }),
+    onError: (error: Error) => setNotice(error.message),
+  });
+
+  const runJobs = useMutation({
+    mutationFn: () => apiFetch<{ created_tasks: number; ist_date: string }>("/api/v1/integrations/jobs/run", { method: "POST" }),
+    onSuccess: (result) => {
+      setNotice(`Generated ${result.created_tasks} due recurring tasks for ${result.ist_date}.`);
+      void qc.invalidateQueries({ queryKey: ["work-tasks"] });
+      void qc.invalidateQueries({ queryKey: ["my-tasks"] });
+      void qc.invalidateQueries({ queryKey: ["recurring-templates"] });
+    },
+    onError: (error: Error) => setNotice(error.message),
   });
 
   const updateTask = useUpdateTask();
@@ -263,6 +304,10 @@ export default function WorkPage() {
                   <option value="unassigned">Unassigned</option>
                   {(emps?.items ?? []).map((employee) => <option key={employee.id} value={employee.id}>{employee.full_name}</option>)}
                 </Select>
+                <Select aria-label="Filter by team" value={teamFilter} onChange={(event) => setTeamFilter(event.target.value)}>
+                  <option value="">All teams</option>
+                  {teams?.items.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
+                </Select>
                 <Select aria-label="Filter by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
                   <option value="">All statuses</option>
                   {taskStatuses.map((status) => <option key={status} value={status}>{humanize(status)}</option>)}
@@ -312,13 +357,12 @@ export default function WorkPage() {
         <div className="page-flow">
           {shifts.isPending && <Card><LoadingState label="Loading schedule…" /></Card>}
           {shifts.isError && <Card><ErrorState title={shifts.error.message} onRetry={() => void shifts.refetch()} /></Card>}
-          {shifts.data?.items.length === 0 && <Card><EmptyState title="No shifts scheduled" /></Card>}
           <Card className="space-y-3">
             <h2 className="section-heading">Propose a shift swap</h2>
             <div className="grid gap-2 sm:grid-cols-3">
               <Select aria-label="Your shift" value={swapProposerId} onChange={(e) => setSwapProposerId(e.target.value)}>
                 <option value="">Select your shift...</option>
-                {(shifts.data?.items || [])
+                {futureShifts
                   .filter((s) => s.employee_id === user?.employee_id)
                   .map((s) => (
                     <option key={s.id} value={s.id}>
@@ -328,7 +372,7 @@ export default function WorkPage() {
               </Select>
               <Select aria-label="Teammate shift" value={swapTargetId} onChange={(e) => setSwapTargetId(e.target.value)}>
                 <option value="">Select teammate shift...</option>
-                {(shifts.data?.items || [])
+                {futureShifts
                   .filter((s) => s.employee_id !== user?.employee_id && s.team_id === user?.team_id)
                   .map((s) => (
                     <option key={s.id} value={s.id}>
@@ -336,13 +380,22 @@ export default function WorkPage() {
                     </option>
                   ))}
               </Select>
-              <Button onClick={() => proposeSwap.mutate()} disabled={!swapProposerId || !swapTargetId}>
+              <Button onClick={() => proposeSwap.mutate()} disabled={!swapProposerId || !swapTargetId || proposeSwap.isPending}>
                 Propose swap
               </Button>
             </div>
           </Card>
 
-          <Card className="overflow-x-auto">
+          <Card className="space-y-3 overflow-x-auto">
+            <h2 className="section-heading">Team schedule</h2>
+            <div className="filter-row">
+              <Select aria-label="Filter schedule by team" value={scheduleTeam} onChange={(event) => filterSchedule("team", event.target.value)}>
+                <option value="">All teams</option>
+                {teams?.items.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
+              </Select>
+              <Input aria-label="Filter schedule by date" type="date" value={scheduleDate} onChange={(event) => filterSchedule("date", event.target.value)} />
+            </div>
+            {scheduleRows?.length === 0 && <EmptyState title="No shifts match these filters" />}
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
@@ -355,7 +408,7 @@ export default function WorkPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {(shifts.data?.items || []).map((s) => (
+                {(scheduleRows || []).map((s) => (
                   <tr key={s.id}>
                     <td className="py-2 pr-4 text-xs font-medium">
                       {editingShiftId === s.id ? (
@@ -490,7 +543,10 @@ export default function WorkPage() {
           )}
 
           <Card className="space-y-3">
-            <h2 className="section-heading">Recurring work templates</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="section-heading">Recurring work templates</h2>
+              {canManage && <Button size="sm" variant="outline" onClick={() => runJobs.mutate()} disabled={runJobs.isPending}>Run due jobs</Button>}
+            </div>
             {recurring.data?.items.length === 0 && <EmptyState title="No recurring templates" />}
             <div className="divide-y divide-slate-100 text-sm">
               {(recurring.data?.items || []).map((r) => (

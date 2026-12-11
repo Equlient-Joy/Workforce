@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { ChartWithTable } from "@/components/ChartWithTable";
 import { Badge, Button, Card, Input, Select } from "@/components/ui";
@@ -8,8 +8,10 @@ import { Badge, Button, Card, Input, Select } from "@/components/ui";
 export default function ReportsPage() {
   const { user, hasRole } = useAuth();
   const isFinance = hasRole("finance");
+  const canBonusScenario = hasRole("finance", "org_admin");
   const isManagerOrHr = hasRole("manager", "hr", "org_admin");
   const [kind, setKind] = useState("coverage-gaps");
+  const [periodMonth, setPeriodMonth] = useState("2026-12");
   const [teamId, setTeamId] = useState("");
   const [staffEmp, setStaffEmp] = useState("");
   const [staffDate, setStaffDate] = useState("2026-12-18");
@@ -18,10 +20,14 @@ export default function ReportsPage() {
   const [cycleId, setCycleId] = useState("");
   const [poolBudget, setPoolBudget] = useState("25000.00");
   const [poolRate, setPoolRate] = useState("500");
+  const [scenarioError, setScenarioError] = useState("");
 
   const { data: report } = useQuery({
-    queryKey: ["report", user?.account_id, kind],
-    queryFn: () => apiFetch<{ kind: string; period: string; rows: any[]; summary: Record<string, unknown> }>(`/api/v1/reports/${kind}`),
+    queryKey: ["report", user?.account_id, kind, periodMonth],
+    queryFn: () =>
+      apiFetch<{ kind: string; period: string; rows: any[]; summary: Record<string, unknown> }>(
+        `/api/v1/reports/${kind}?period_month=${encodeURIComponent(periodMonth)}`
+      ),
     enabled: Boolean(user),
   });
 
@@ -46,7 +52,7 @@ export default function ReportsPage() {
   const { data: cyclesData } = useQuery({
     queryKey: ["bonus-cycles", user?.account_id],
     queryFn: () => apiFetch<{ items: any[] }>("/api/v1/bonuses/cycles"),
-    enabled: Boolean(user) && isFinance,
+    enabled: Boolean(user) && canBonusScenario,
   });
 
   const teams = teamsData?.items || [];
@@ -105,6 +111,8 @@ export default function ReportsPage() {
           new_task_owner_id: reassignTask && newOwnerId ? newOwnerId : null,
         }),
       }),
+    onSuccess: () => setScenarioError(""),
+    onError: (e: ApiError) => setScenarioError(e.detail || e.message),
   });
 
   const bonusScenario = useMutation({
@@ -117,6 +125,8 @@ export default function ReportsPage() {
           target_rate_bps: Number(poolRate),
         }),
       }),
+    onSuccess: () => setScenarioError(""),
+    onError: (e: ApiError) => setScenarioError(e.detail || e.message),
   });
 
   const reportTabs = [
@@ -128,6 +138,16 @@ export default function ReportsPage() {
   ];
 
   const rows = report?.rows || [];
+  const priorityScore: Record<string, number> = { low: 1, medium: 2, high: 3, urgent: 4 };
+  const chartRows = useMemo(
+    () =>
+      rows.map((r) => ({
+        ...r,
+        _priority_score: priorityScore[String(r.priority)] ?? 1,
+        _item_count: 1,
+      })),
+    [rows]
+  );
   const chartConfig = (() => {
     if (kind === "coverage-gaps") {
       return {
@@ -148,8 +168,8 @@ export default function ReportsPage() {
       return {
         title: "Open & Overdue Work at Risk",
         xKey: "due_date",
-        yKey: "priority",
-        yLabel: "Priority",
+        yKey: "_priority_score",
+        yLabel: "Priority Severity (1-4)",
         columns: [
           { key: "title", label: "Task" },
           { key: "owner_name", label: "Owner" },
@@ -188,9 +208,9 @@ export default function ReportsPage() {
     }
     return {
       title: kind.replace("-", " ").toUpperCase(),
-      xKey: Object.keys(rows[0] || { id: "" })[0] || "id",
-      yKey: Object.keys(rows[0] || { status: "" })[1] || "status",
-      yLabel: "Value",
+      xKey: kind === "ageing-approvals" ? "kind" : "local_date",
+      yKey: "_item_count",
+      yLabel: "Records",
       columns: Object.keys(rows[0] || {})
         .filter((k) => k !== "link_path")
         .slice(0, 4)
@@ -202,26 +222,39 @@ export default function ReportsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-semibold text-slate-900">Reports & Scenarios</h1>
-        <div className="flex flex-wrap gap-1 rounded-lg bg-slate-200/70 p-1 text-xs font-medium">
-          {reportTabs.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setKind(t.id)}
-              className={`rounded-md px-3 py-1.5 cursor-pointer ${
-                kind === t.id ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          {["attendance-exceptions", "payroll-changes", "bonus-spend"].includes(kind) && (
+            <Input
+              aria-label="Report period month"
+              type="month"
+              value={periodMonth}
+              onChange={(e) => setPeriodMonth(e.target.value)}
+              className="w-36 text-xs"
+            />
+          )}
+          <div className="flex flex-wrap gap-1 rounded-lg bg-slate-200/70 p-1 text-xs font-medium">
+            {reportTabs.map((t) => (
+              <button
+                key={t.id}
+                onClick={() => setKind(t.id)}
+                className={`rounded-md px-3 py-1.5 cursor-pointer ${
+                  kind === t.id ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
+
+      {scenarioError && <div className="rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-700">{scenarioError}</div>}
 
       {report && (
         <ChartWithTable
           title={chartConfig.title}
           period={report.period}
-          data={rows}
+          data={chartRows}
           xKey={chartConfig.xKey}
           yKey={chartConfig.yKey}
           yLabel={chartConfig.yLabel}
@@ -286,7 +319,7 @@ export default function ReportsPage() {
                 ))}
               </Select>
             </div>
-            <Button size="sm" onClick={() => staffingScenario.mutate()} disabled={!teamId || !staffEmp}>
+            <Button size="sm" onClick={() => staffingScenario.mutate()} disabled={!teamId || !staffEmp || staffingScenario.isPending}>
               Run staffing preview
             </Button>
             {staffingScenario.data && (
@@ -302,7 +335,7 @@ export default function ReportsPage() {
           </Card>
         )}
 
-        {isFinance && (
+        {canBonusScenario && (
           <Card className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-slate-900">Bonus Pool Scenario</h2>
@@ -312,7 +345,7 @@ export default function ReportsPage() {
               <Input aria-label="Budget INR" value={poolBudget} onChange={(e) => setPoolBudget(e.target.value)} placeholder="Budget INR" />
               <Input aria-label="Target bps" value={poolRate} onChange={(e) => setPoolRate(e.target.value)} placeholder="Target bps (500=5%)" />
             </div>
-            <Button size="sm" onClick={() => bonusScenario.mutate()}>
+            <Button size="sm" onClick={() => bonusScenario.mutate()} disabled={bonusScenario.isPending}>
               Simulate bonus pool
             </Button>
             {bonusScenario.data && (

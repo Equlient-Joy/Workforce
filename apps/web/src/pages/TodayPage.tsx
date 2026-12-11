@@ -178,7 +178,11 @@ function TimeAway({ accountId }: { accountId: string }) {
     onSuccess: async () => {
       setStart("");
       setEnd("");
-      await qc.invalidateQueries({ queryKey: ["requests-inbox"] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["requests-inbox"] }),
+        qc.invalidateQueries({ queryKey: ["my-leaves"] }),
+        qc.invalidateQueries({ queryKey: ["leave-balances"] }),
+      ]);
     },
   });
 
@@ -317,7 +321,10 @@ export default function TodayPage() {
           </Card>}
           {hasRole("finance", "hr") && <Card className="quick-card">
             <h2>Payroll and reviews</h2>
-            <div className="flex flex-wrap gap-4"><Link to="/payroll" className="text-link">Open Payroll</Link><Link to="/people?tab=reviews" className="text-link">Performance reviews</Link></div>
+            <div className="flex flex-wrap gap-4">
+              {hasRole("finance") && <Link to="/payroll" className="text-link">Open Payroll</Link>}
+              <Link to="/people?tab=reviews" className="text-link">Performance reviews</Link>
+            </div>
           </Card>}
         </div>
       )}

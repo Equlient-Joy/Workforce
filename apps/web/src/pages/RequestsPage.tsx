@@ -245,7 +245,7 @@ function AssetDetails({ asset }: { asset: Asset }) {
   return <div className="stacked-form text-sm">
     <p>{asset.asset_tag} · <Badge tone={statusTone(status)}>{humanize(status)}</Badge></p>
     {asset.holder_name && <p>{asset.holder_name} · Due {asset.loan_due_date}</p>}
-    {hasRole("office_services") && asset.active_loan_request_id && (status === "approved" || status === "issued") && (
+    {hasRole("office_services", "org_admin") && asset.active_loan_request_id && (status === "approved" || status === "issued") && (
       <Button className="justify-self-start" onClick={() => update.mutate(status === "approved" ? "issue" : "return")} disabled={update.isPending}>{status === "approved" ? "Issue" : "Record return"}</Button>
     )}
     {update.isSuccess && <p role="status" className="form-note">Equipment record updated.</p>}

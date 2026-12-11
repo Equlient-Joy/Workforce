@@ -212,7 +212,9 @@ async def update_task(
     if task["owner_id"] != actor.employee_id and not is_manager_of(actor, task["team_id"], None):
         raise HTTPException(status_code=403, detail="Only task owner or manager can update task")
 
-    updates = payload.model_dump(exclude_none=True, exclude={"expected_version"})
+    updates = payload.model_dump(exclude_unset=True, exclude={"expected_version"})
+    if "owner_id" in updates and updates["owner_id"] == "":
+        updates["owner_id"] = None
     if not updates:
         return {"id": task_id, "version": task["version"]}
     updates["updated_at"] = now_utc_iso()

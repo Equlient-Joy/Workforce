@@ -200,7 +200,10 @@ async def update_employee(
     existing = await db.fetch_one("SELECT * FROM employees WHERE id = ? AND org_id = ?", (employee_id, actor.org_id))
     if not existing:
         raise HTTPException(status_code=404, detail="Employee not found")
-    updates = payload.model_dump(exclude_none=True)
+    updates = payload.model_dump(exclude_unset=True)
+    for nullable_key in ("manager_id", "phone", "end_date"):
+        if nullable_key in updates and updates[nullable_key] == "":
+            updates[nullable_key] = None
     if not updates:
         return {"id": employee_id, "updated": False}
     set_clauses = [f"{k} = ?" for k in updates]

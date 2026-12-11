@@ -284,3 +284,16 @@ async def send_digest(
         )
         results.append({"destination_id": d["id"], "status": status, "error_text": error_text})
     return {"results": results, "digest": digest}
+
+
+@router.post("/api/v1/integrations/jobs/run")
+async def trigger_scheduled_jobs(
+    request: Request,
+    actor: Actor = Depends(require_roles("org_admin", "hr", "manager")),
+):
+    from workforce_api.jobs import run_scheduled_jobs
+
+    env = request.scope.get("env")
+    if env is None or not hasattr(env, "DB"):
+        raise HTTPException(status_code=500, detail="DB binding unavailable")
+    return await run_scheduled_jobs(env)
